@@ -104,6 +104,8 @@ const apertureCall=(path:typeof LENS_PATHS[number])=>
   `light+=apertureGhost(p,source,${glsl(path.conjugate)},${glsl(path.radius)},${glsl(path.softness)},${glsl(path.ring)},${spectrum(path)},${glsl(path.strength)},vec2(${glsl(path.rim)},${glsl(path.walk)}));`;
 const barrelCall=(barrel:typeof LENS_BARRELS[number])=>
   `light+=barrelGhost(p,source,${glsl(barrel.conjugate)},${glsl(barrel.step)},${glsl(barrel.radius)},${glsl(barrel.outer)},vec2(${barrel.disk.map(glsl).join(',')}),${glsl(barrel.side)},vec3(${barrel.lit.map(glsl).join(',')},${Math.min(1,litMean(barrel.lit)+.1).toFixed(4)}),${glsl(barrel.softness)},${glsl(barrel.lens)},${spectrum(barrel)},${glsl(barrel.strength)});`;
+const fieldBranch=(conjugate:number,radius:number,spec:string,strength:number,i:number)=>
+  `${i===0?'if':'else if'}(k==${i}){prm=vec3(${glsl(conjugate)},${glsl(radius)},${glsl(strength)});spec=${spec};}`;
 /** A caustic ring's radius changes by about 1/V across the visible, V ≈ 40,
  * so its rim splits into a rainbow wherever it is sharper than that. */
 const RING_DISPERSION=.012;
@@ -469,9 +471,11 @@ vec3 fieldGhost(vec2 p,float aspect,float conjugate,float radius,vec3 spectrum,f
 vec3 fieldReflections(vec2 p,float aspect){
   if(reflectionLevelCount<1.5)return vec3(0.);
   vec3 light=vec3(0.);
-  ${LENS_PATHS.map(path=>`light+=fieldGhost(p,aspect,${glsl(path.conjugate)},${glsl(path.radius)},${spectrum(path)},${glsl(path.strength)});`).join('\n  ')}
-  // A barrel's rings, pupil-averaged, reflect like one broad ghost at their middle.
-  ${LENS_BARRELS.map(barrel=>`light+=fieldGhost(p,aspect,${glsl(barrel.conjugate+barrel.step/2)},${glsl(barrel.radius)},${spectrum(barrel)},${glsl(barrel.strength)});`).join('\n  ')}
+  for(int k=0;k<${LENS_PATHS.length+LENS_BARRELS.length};k++){
+    vec3 prm=vec3(0.),spec=vec3(0.);
+    ${[...LENS_PATHS.map(path=>[path.conjugate,path.radius,spectrum(path),path.strength] as const),...LENS_BARRELS.map(barrel=>[barrel.conjugate+barrel.step/2,barrel.radius,spectrum(barrel),barrel.strength] as const)].map(([c,r,s,st],i)=>fieldBranch(c,r,s,st,i)).join('\n    ')}
+    light+=fieldGhost(p,aspect,prm.x,prm.y,spec,prm.z);
+  }
   return light*${LENS_REFLECTION_FRACTION/pathWeightSum};
 }
 `;

@@ -83,8 +83,12 @@ void main(){
  vec2 tile=floor(gl_FragCoord.xy/512.);
  float index=(tile.y*4.+tile.x)*4.;
  vec2 uv=clamp((mod(gl_FragCoord.xy,512.)-vec2(1.5))/509.,0.,1.);
- gl_FragColor=vec4(cloudShadow(bakePoint(uv,index)),cloudShadow(bakePoint(uv,index+1.)),
-   cloudShadow(bakePoint(uv,index+2.)),cloudShadow(bakePoint(uv,index+3.)));
+ vec4 result=vec4(0.);
+ for(int c=0;c<4;c++){
+  float v=cloudShadow(bakePoint(uv,index+float(c)));
+  if(c==0)result.r=v;else if(c==1)result.g=v;else if(c==2)result.b=v;else result.a=v;
+ }
+ gl_FragColor=result;
 }
 `;});
 

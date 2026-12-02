@@ -21,6 +21,7 @@ import { SceneWork, scenePriority } from './scene-work';
 import { Aurora } from './aurora';
 import { stormLights } from './storm-light';
 import { SOLAR_RADIUS } from './solar-light';
+import { SOLAR_ROWS } from './limb-refraction';
 import { CameraFinish } from './camera-finish';
 import { issFrame } from './iss-orbit';
 import { celestialFrame, currentLunarLight, lunarSamples } from './celestial-sky';
@@ -68,6 +69,8 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
     const {terrainView,terrainBound}=lab;
     let oceanField:OceanField|null=null;
     let cloudLighting:CloudLightingAtlas|null=null;
+    let bakeLoad:{controller:AbortController;batch:ShaderProgramBatch}|null=null;
+    let pendingBakeHeader='';
     let cloudBuffer:CloudBuffer|null=null,cloudProgram:WebGLProgram|null=null;
     // Lab switch: integrate clouds for alternate columns and reuse clamped history.
     let temporal:TemporalClouds|null=null,temporalCloudProgram:WebGLProgram|null=null,temporalResolveProgram:WebGLProgram|null=null;
@@ -122,8 +125,9 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
     let terrainTexture:WebGLTexture|null=null;
     let noiseTexture:WebGLTexture|null=null;
     let sourceTexture:WebGLTexture|null=null,sourceTarget:WebGLFramebuffer|null=null;
-    let sourceProgram:WebGLProgram|null=null;
-    let sourcePosition=0;
+    let sourceRayTexture:WebGLTexture|null=null,sourceRayTarget:WebGLFramebuffer|null=null;
+    let sourceProgram:WebGLProgram|null=null,sourceReduceProgram:WebGLProgram|null=null;
+    let sourcePosition=0,sourceReducePosition=0;
     const sourceUniforms:Record<string,WebGLUniformLocation|null>={};
     const work=new SceneWork(notify);
     // Values the asset uploads set on the scene passes, replayed into the
@@ -164,6 +168,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
     const release = () => {
       frameQueue?.clear();
       initialized=false;startupAbort?.abort();startupAbort=null;
+      cancelBakeLoad();
       cancelNightSwitch();nightSettle=0;sceneValues.clear();passValues.clear();
       uploadAbort.abort();uploadAbort=new AbortController();
       for(const cancel of terrainDecodes)cancel();
@@ -180,8 +185,11 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       worldBuffer?.dispose();worldBuffer=null;
       if(volumeProgram)gl.deleteProgram(volumeProgram);volumeProgram=null;
       if(sourceProgram)gl.deleteProgram(sourceProgram);sourceProgram=null;
+      if(sourceReduceProgram)gl.deleteProgram(sourceReduceProgram);sourceReduceProgram=null;
       if(sourceTexture)gl.deleteTexture(sourceTexture);sourceTexture=null;
       if(sourceTarget)gl.deleteFramebuffer(sourceTarget);sourceTarget=null;
+      if(sourceRayTexture)gl.deleteTexture(sourceRayTexture);sourceRayTexture=null;
+      if(sourceRayTarget)gl.deleteFramebuffer(sourceRayTarget);sourceRayTarget=null;
       nightTiles?.dispose();nightTiles=null;
       dayTiles?.dispose();dayTiles=null;
       cloudTiles?.dispose();cloudTiles=null;
@@ -342,15 +350,17 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
     /** Every program of a night mode's scene, added to one batch in the
      * startup order. Lighting bakes only where an atlas exists to use it. */
     const planPrograms=(batch:ShaderProgramBatch,mode:NightMode,lighting:boolean,switching=false)=>{
-      const {scenePrelude,fragmentSource,sourceTransmissionFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment,buildVolumeFragment}=sceneShadersFor(mode);
+      const {scenePrelude,fragmentSource,sourceTransmissionFragment,sourceTransmissionReduceFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment,buildVolumeFragment}=sceneShadersFor(mode);
       const {temporalCloudMain,temporalResolveFragment,temporalCompositeShader}=temporalShadersFor(mode);
       const headers=sceneShaderHeaders(options,renderPlan,{explicitLod:shaderLod(gl),derivatives:shaderDerivatives(gl)});
+      pendingBakeHeader=headers.attenuation;
       const litScene=textureLighting?buildSceneShaders(mode,{clouds:buildCloudShader(mode,{lighting:cloudLightingShader})}):null;
       const sceneSource=separateVolume&&litScene
         ?(oceanMode?buildSceneShaders(mode,{terrain:buildTerrainShader(oceanFieldShader),clouds:buildCloudShader(mode,{lighting:cloudLightingShader})}).fragmentSource:litScene.fragmentSource)
         :(oceanMode?buildSceneShaders(mode,{terrain:buildTerrainShader(oceanFieldShader)}).fragmentSource:fragmentSource);
       const scene=batch.add('Scene',vertexSource,headers.scene+sceneSource);
       const attenuation=supportsSourceAttenuation?batch.add('Source transmission',vertexSource,headers.attenuation+sourceTransmissionFragment):null;
+      const attenuationReduce=supportsSourceAttenuation&&!switching?batch.add('Source transmission reduce',vertexSource,sourceTransmissionReduceFragment):null;
       const bake=lighting?CloudLightingAtlas.prepare(batch,headers.attenuation,mode):null;
       const volumes=new Map<string,WebGLProgram>();
       const volumePasses=cloudBuffer?['cloud','volume','fallback']:temporal?['temporalCloud','volume']:['volume'];
@@ -366,7 +376,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         volumes.set(pass,batch.add(`Scene ${pass}`,vertexSource,header+headers.volume+source));
       }
       const catalogPrograms=CatalogStars.prepare(batch,mode),cameraPrograms=CameraFinish.prepare(batch,mode);
-      return {mode,scene,attenuation,bake,volumes,volumePasses,resolve,catalog:catalogPrograms,camera:cameraPrograms,
+      return {mode,scene,attenuation,attenuationReduce,bake,volumes,volumePasses,resolve,catalog:catalogPrograms,camera:cameraPrograms,
         handOver:switching?CameraExposure.prepareHandOver(batch):null};
     };
     type ProgramPlan=ReturnType<typeof planPrograms>;
@@ -396,6 +406,12 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         for(const name of ['zoomExcess','resolution','time','cameraPosition','cameraBasis','sunDirection','moon','pointGhosts[0]','solarRows[0]','cloudMapWidth','cloudTileLayout'])sourceUniforms[name]=gl.getUniformLocation(sourceProgram,name);
         gl.useProgram(sourceProgram);gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudMap'),SCENE_UNITS.cloudMap);
         if(supportsCloudTiles)gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudTileAtlas'),SCENE_UNITS.cloudTileAtlas);
+      }
+      if(plan.attenuationReduce){
+        sourceReduceProgram=batch.take(plan.attenuationReduce);
+        sourceReducePosition=gl.getAttribLocation(sourceReduceProgram,'position');
+        gl.useProgram(sourceReduceProgram);
+        gl.uniform1i(gl.getUniformLocation(sourceReduceProgram,'sourceRays'),SCENE_UNITS.solarTransmission);
       }
       if(separateVolume){
         const uniformNames=['zoomExcess','resolution','cloudResolution','time','cameraPosition','cameraBasis','sunDirection','moon','lunarIrradiance','galacticBasis','pixelRatio','stormSources[0]','galaxyAmount','solarVisibility','solarImage','cloudMapWidth','galaxyMapWidth','nightMapResolution','mapsReady','surfaceEnabled','cloudTileLayout','nightTileLayout','sceneLinear','displayP3'];
@@ -459,7 +475,10 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         state.cloudReuse=temporal?'temporal':'off';
         state.cloudPass=cloudBuffer?'half':profile.name==='clouds-half'?(separateVolume?'compact-fallback':'inline-fallback'):'inline';
         const oceanPlan=oceanMode?OceanField.prepare(batch,oceanMode,nightMode):null;
-        const plan=planPrograms(batch,nightMode,textureLighting);
+        // Defer the optional cloud lighting bake shader until after the first
+        // frame renders: the atlas never starts baking until >=700 ms after
+        // assets settle, while shaders fall back cleanly to traced lighting.
+        const plan=planPrograms(batch,nightMode,false);
         const auroraPrograms=supportsAurora?Aurora.prepare(gl,batch,lab.shaderWork==='lean'):undefined;
         await batch.wait(controller.signal);
         if(disposed||lost||current!==generation||controller.signal.aborted)return false;
@@ -517,19 +536,23 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         }
         if(supportsSourceAttenuation){
           sourceTexture=gl.createTexture();sourceTarget=gl.createFramebuffer();
-          if(!sourceTexture||!sourceTarget)throw Error('Cannot allocate source attenuation target');
-          gl.activeTexture(gl.TEXTURE0+10);gl.bindTexture(gl.TEXTURE_2D,sourceTexture);
+          sourceRayTexture=gl.createTexture();sourceRayTarget=gl.createFramebuffer();
+          if(!sourceTexture||!sourceTarget||!sourceRayTexture||!sourceRayTarget)throw Error('Cannot allocate source attenuation target');
+          gl.activeTexture(gl.TEXTURE0+10);
           // Half floats keep the rising Sun's 10⁻⁴–10⁻³ transmission, which
           // eight bits round to zero or 1/255; RGBA8 remains the fallback.
           const sourceType=halfFloatTarget(gl)??gl.UNSIGNED_BYTE;
-          textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,5,1,0,gl.RGBA,sourceType,null);
-          for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
-          for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
-          gl.bindFramebuffer(gl.FRAMEBUFFER,sourceTarget);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,sourceTexture,0);
-          if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE&&sourceType!==gl.UNSIGNED_BYTE){
-            textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,5,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+          for(const [texture,target,w] of [[sourceTexture,sourceTarget,5],[sourceRayTexture,sourceRayTarget,SOLAR_ROWS+4]] as const){
+            gl.bindTexture(gl.TEXTURE_2D,texture);
+            textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,w,1,0,gl.RGBA,sourceType,null);
+            for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
+            for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,target);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+            if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE&&sourceType!==gl.UNSIGNED_BYTE){
+              textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,w,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+            }
+            if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete source attenuation target');
           }
-          if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete source attenuation target');
           gl.bindFramebuffer(gl.FRAMEBUFFER,null);
         }
         if(separateVolume){
@@ -556,14 +579,8 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         wideGamut=configureSceneColor(gl);
         finish=new CameraFinish(gl,wideGamut,plan.camera);
         adoptPrograms(batch,plan);
-        state.cloudLighting='raymarch';
-        if(plan.bake){
-          const bakeProgram=batch.take(plan.bake);
-          gl.useProgram(bakeProgram);gl.uniform1i(gl.getUniformLocation(bakeProgram,'noiseTable'),NOISE_TABLE_UNIT);
-          try{cloudLighting=new CloudLightingAtlas(gl,bakeProgram,notify,lab.cloudBake,cloudProperties?0:CLOUD_DRIFT);state.cloudLighting='texture';}
-          catch(error){gl.deleteProgram(bakeProgram);console.warn('Cloud lighting atlas unavailable; retaining traced lighting.',error);}
-          gl.useProgram(program);
-        }
+        state.cloudLighting=textureLighting?'texture':'raymarch';
+        if(textureLighting)state.cloudLightingReady='0';
         if(supportsAurora)aurora=new Aurora(gl,auroraPrograms);
         state.aurora=supportsAurora?'volume':wantsAurora?'unsupported':'off';
         state.auroraMode=options.aurora;
@@ -611,6 +628,34 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         batch.dispose();
       }
     };
+    const cancelBakeLoad=()=>{
+      const pending=bakeLoad;if(!pending)return;
+      bakeLoad=null;pending.controller.abort();pending.batch.dispose();
+    };
+    const startCloudLightingBake=(mode:NightMode)=>{
+      if(!textureLighting||cloudLighting||bakeLoad||disposed||lost)return;
+      const controller=new AbortController(),batch=new ShaderProgramBatch(gl),current=generation;
+      const pending={controller,batch};bakeLoad=pending;
+      try{
+        const bakeHandle=CloudLightingAtlas.prepare(batch,pendingBakeHeader,mode);
+        batch.wait(controller.signal).then(()=>{
+          if(bakeLoad!==pending)return;
+          bakeLoad=null;
+          try{
+            if(disposed||lost||current!==generation||mode!==nightMode||cloudLighting)return;
+            const bakeProgram=batch.take(bakeHandle);
+            gl.useProgram(bakeProgram);gl.uniform1i(gl.getUniformLocation(bakeProgram,'noiseTable'),NOISE_TABLE_UNIT);
+            try{cloudLighting=new CloudLightingAtlas(gl,bakeProgram,notify,lab.cloudBake,cloudProperties?0:CLOUD_DRIFT);state.cloudLighting='texture';notify();}
+            catch(error){gl.deleteProgram(bakeProgram);state.cloudLighting='raymarch';console.warn('Cloud lighting atlas unavailable; retaining traced lighting.',error);}
+            if(program)gl.useProgram(program);
+          }finally{batch.dispose();}
+        },()=>{
+          if(bakeLoad===pending)bakeLoad=null;
+          batch.dispose();
+          if(!controller.signal.aborted&&!disposed&&!lost&&!cloudLighting)state.cloudLighting='raymarch';
+        });
+      }catch(error){cancelBakeLoad();state.cloudLighting='raymarch';console.warn('Cloud lighting bake unavailable; retaining traced lighting.',error);}
+    };
     // Night switch: the programs of the next mode compile in the background
     // while this renderer keeps drawing. Once they are ready, one more frame
     // of the current mode is drawn and reported as the hand-over, so a page
@@ -638,7 +683,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       const pending={mode,controller,batch,plan:null as ProgramPlan|null,moon:null as WebGLProgram|null,started:performance.now(),compiled:0,handedOver:false,promise,resolve};
       nightSwitch=pending;state.nightSwitch='compiling';notify();
       try{
-        pending.plan=planPrograms(batch,mode,!!cloudLighting,true);
+        pending.plan=planPrograms(batch,mode,!!cloudLighting||!!bakeLoad||textureLighting,true);
         if(moonSurface&&moonModule)pending.moon=moonModule.MoonSurface.prepare(batch,supportsSourceAttenuation,shaderLod(gl),mode);
         state.nightSubmitMs=(performance.now()-pending.started).toFixed(1);
       }catch(error){cancelNightSwitch();console.warn('Night mode unavailable.',error);return Promise.resolve(false);}
@@ -674,9 +719,16 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         catalog!.replaceProgram(plan.catalog);
         finish!.replacePrograms(plan.camera);
         adoptPrograms(batch,plan);
-        if(plan.bake&&cloudLighting){
-          const bakeProgram=batch.take(plan.bake);cloudLighting.replaceProgram(bakeProgram);
-          gl.useProgram(bakeProgram);gl.uniform1i(gl.getUniformLocation(bakeProgram,'noiseTable'),NOISE_TABLE_UNIT);gl.useProgram(program);
+        if(plan.bake){
+          cancelBakeLoad();
+          const bakeProgram=batch.take(plan.bake);
+          gl.useProgram(bakeProgram);gl.uniform1i(gl.getUniformLocation(bakeProgram,'noiseTable'),NOISE_TABLE_UNIT);
+          if(cloudLighting)cloudLighting.replaceProgram(bakeProgram);
+          else{
+            try{cloudLighting=new CloudLightingAtlas(gl,bakeProgram,notify,lab.cloudBake,cloudProperties?0:CLOUD_DRIFT);state.cloudLighting='texture';}
+            catch(error){gl.deleteProgram(bakeProgram);state.cloudLighting='raymarch';console.warn('Cloud lighting atlas unavailable; retaining traced lighting.',error);}
+          }
+          gl.useProgram(program);
         }
         // A resolved Moon keeps its map and takes the new program; one that
         // appeared during the compile reloads in the new mode.
@@ -720,6 +772,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       if(disposed||lost||!initialized||!program||!catalog||!finish)return null;
       // The frame after the hand-over is the first of the new night mode.
       const frameStart=performance.now(),swapping=!!nightSwitch?.handedOver;
+      const wasFirstRender=firstRender;
       const startup=firstRender&&diagnostics()?.active?diagnostics():undefined;
       firstRender=false;
       let stageStart=frameStart;
@@ -838,7 +891,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       lastDaylight=sceneDaylight;
       if(timed)timer?.section('source-attenuation');
       checkpoint?.('resources-and-lighting');
-      if(sourceTarget&&sourceTexture&&sourceProgram){
+      if(sourceTarget&&sourceTexture&&sourceRayTarget&&sourceRayTexture&&sourceProgram&&sourceReduceProgram){
         gl.useProgram(sourceProgram);
         gl.uniform2f(sourceUniforms.resolution,width,height);gl.uniform1f(sourceUniforms.time,sceneTime);gl.uniform1f(sourceUniforms.zoomExcess,zoomExcess);
         gl.uniform3fv(sourceUniforms.cameraPosition,observer.camera);gl.uniformMatrix3fv(sourceUniforms.cameraBasis,false,observer.cameraBasis);
@@ -846,6 +899,10 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
         gl.uniform4fv(sourceUniforms['pointGhosts[0]'],points);gl.uniform4fv(sourceUniforms['solarRows[0]'],solarImage.rows);gl.uniform1f(sourceUniforms.cloudMapWidth,imageWidths.clouds??1);
         if(cloudTiles)gl.uniform2fv(sourceUniforms.cloudTileLayout,cloudTiles.layout());
         gl.enableVertexAttribArray(sourcePosition);gl.vertexAttribPointer(sourcePosition,2,gl.FLOAT,false,0,0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,sourceRayTarget);gl.viewport(0,0,SOLAR_ROWS+4,1);gl.drawArrays(gl.TRIANGLES,0,3);
+        gl.useProgram(sourceReduceProgram);
+        gl.activeTexture(gl.TEXTURE0+SCENE_UNITS.solarTransmission);gl.bindTexture(gl.TEXTURE_2D,sourceRayTexture);
+        gl.enableVertexAttribArray(sourceReducePosition);gl.vertexAttribPointer(sourceReducePosition,2,gl.FLOAT,false,0,0);
         gl.bindFramebuffer(gl.FRAMEBUFFER,sourceTarget);gl.viewport(0,0,5,1);gl.drawArrays(gl.TRIANGLES,0,3);
         finish.resume();gl.useProgram(program);
         gl.enableVertexAttribArray(scenePosition);gl.vertexAttribPointer(scenePosition,2,gl.FLOAT,false,0,0);
@@ -973,6 +1030,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       if(timed)timer?.end();
       frameQueue?.submitted();
       checkpoint?.('camera-finish');
+      if(wasFirstRender&&textureLighting&&!cloudLighting)startCloudLightingBake(nightMode);
       // CPU time of the swap and of the new mode's first frame (docs/lab/night-switch-2026-10-17.md).
       if(swapping){state.nightCommitMs=(committed-frameStart).toFixed(1);state.nightFirstFrameMs=(performance.now()-committed).toFixed(1);}
       // 'handover': the last frame of the old night mode, for a page to hold;

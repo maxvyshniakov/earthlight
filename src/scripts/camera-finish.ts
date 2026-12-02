@@ -244,17 +244,15 @@ vec3 reflectionsAt(vec2 p,float aspect){
   vec3 result=vec3(0.);
 #if __VERSION__ >= 300
   // Frame-constant source fluxes, attenuation and front-barrel visibility
-  // are hoisted to the 3-vertex shader so occluded sources skip all paths.
-  ghostSourceRadius=moonGhostRadius*FOCAL;
-  if(max3(vMoonFlux)>0.)result+=lensReflections(p,moonGhost.xy,aspect,1.)*vMoonFlux;
-  if(max3(vSunReflectFlux)>0.){
-    ghostSourceRadius=${SOLAR_RADIUS}*FOCAL;
-    result+=lensReflections(p,sunGhost.xy,aspect,1.)*vSunReflectFlux;
+  // are hoisted to the 3-vertex shader; one call site keeps compile IR compact.
+  for(int i=0;i<5;i++){
+    vec3 flux=i==0?vMoonFlux:i==1?vSunReflectFlux:i==2?vPointFlux0:i==3?vPointFlux1:vPointFlux2;
+    if(max3(flux)<=0.)continue;
+    vec2 src=i==0?moonGhost.xy:i==1?sunGhost.xy:i==2?pointGhosts[0].xy:i==3?pointGhosts[1].xy:pointGhosts[2].xy;
+    ghostSourceRadius=i==0?moonGhostRadius*FOCAL:i==1?${SOLAR_RADIUS}*FOCAL:0.;
+    result+=lensReflections(p,src,aspect,i<2?1.:0.)*flux;
   }
   ghostSourceRadius=0.;
-  if(max3(vPointFlux0)>0.)result+=lensReflections(p,pointGhosts[0].xy,aspect,0.)*vPointFlux0;
-  if(max3(vPointFlux1)>0.)result+=lensReflections(p,pointGhosts[1].xy,aspect,0.)*vPointFlux1;
-  if(max3(vPointFlux2)>0.)result+=lensReflections(p,pointGhosts[2].xy,aspect,0.)*vPointFlux2;
 #else
   // The Moon is as wide as the Sun; at long focal lengths its disk, not the
   // aperture, sets the size of a reflection.

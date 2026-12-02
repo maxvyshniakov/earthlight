@@ -583,32 +583,44 @@ ${volumeCompositeShader()}#endif
 
 const fragmentSource=scenePrelude+sceneMain;
 
-// A separate five-pixel program keeps source-ray integration out of the
-// screen-sized shader's control flow/register allocation. Unused scene helpers
-// are removed by the compiler; shared density functions stay identical.
-// The Sun's texel is the mean transmission of its visible refracted rows:
-// near the limb the top of the disk is far clearer than its centre, and
-// cloud tops hide the lower rows first.
+// Flatten source rays into one 20x1 parallel pass (1 ray/pixel, single call
+// site to lensAirTransmission/lensCloudDepth) plus a tiny 5x1 reduction pass,
+// avoiding a nested 16x96 shader loop that dominated cold shader compilation.
+const SOURCE_RAY_COUNT=SOLAR_ROWS+4;
 const sourceTransmissionFragment=scenePrelude+`
 uniform vec4 solarRows[${SOLAR_ROWS}];
 void main(){
-  float source=floor(gl_FragCoord.x);
+  float index=floor(gl_FragCoord.x);
   vec3 ray=moon.xyz;
-  if(source>1.5)for(int i=0;i<3;i++)if(abs(source-float(i+2))<.5)ray=normalize(cameraBasis*vec3(pointGhosts[i].xy,FOCAL));
-  if(abs(source-1.)<.5){
-    vec3 light=vec3(0.);
-    float weight=0.;
-    for(int i=0;i<${SOLAR_ROWS};i++){
-      if(solarRows[i].w<=0.)continue;
-      vec3 rowAir=lensAirTransmission(solarRows[i].xyz);
-      // Rows already darker than 1e-6 do not need their clouds traced.
-      if(max(rowAir.r,max(rowAir.g,rowAir.b))>1e-6)light+=rowAir*exp(-lensCloudDepth(solarRows[i].xyz))*solarRows[i].w;
-      weight+=solarRows[i].w;
-    }
-    gl_FragColor=vec4(weight>0.?light/weight:vec3(0.),1.);
-    return;
+  float weight=1.;
+  if(index>3.5){
+    weight=0.;
+    for(int i=0;i<${SOLAR_ROWS};i++)if(abs(index-float(i+4))<.5){ray=solarRows[i].xyz;weight=solarRows[i].w;}
+    if(weight<=0.){gl_FragColor=vec4(0.);return;}
+  }else if(index>.5){
+    for(int i=0;i<3;i++)if(abs(index-float(i+1))<.5)ray=normalize(cameraBasis*vec3(pointGhosts[i].xy,FOCAL));
   }
-  gl_FragColor=vec4(lensTransmission(ray),1.);
+  vec3 air=lensAirTransmission(ray);
+  // Rays already darker than 1e-6 do not need their clouds traced.
+  vec3 trans=max(air.r,max(air.g,air.b))>1e-6?air*exp(-lensCloudDepth(ray)):vec3(0.);
+  gl_FragColor=vec4(trans,weight);
+}
+`;
+const sourceTransmissionReduceFragment=`
+precision highp float;
+uniform sampler2D sourceRays;
+void main(){
+  float source=floor(gl_FragCoord.x);
+  if(source<.5){gl_FragColor=vec4(texture2D(sourceRays,vec2(.5/${SOURCE_RAY_COUNT}. ,.5)).rgb,1.);return;}
+  if(source>1.5){gl_FragColor=vec4(texture2D(sourceRays,vec2((source-.5)/${SOURCE_RAY_COUNT}. ,.5)).rgb,1.);return;}
+  vec3 light=vec3(0.);
+  float weight=0.;
+  for(int i=0;i<${SOLAR_ROWS};i++){
+    vec4 row=texture2D(sourceRays,vec2((float(i)+4.5)/${SOURCE_RAY_COUNT}. ,.5));
+    light+=row.rgb*row.a;
+    weight+=row.a;
+  }
+  gl_FragColor=vec4(weight>0.?light/weight:vec3(0.),1.);
 }
 `;
 
@@ -660,8 +672,8 @@ const halfCloudVolumeFragment=buildVolumeFragment({
   declarations:cloudReconstructionShaderFor(mode),
   expression:'reconstructClouds(uv,earthRay,groundDistance,color,atmosphereDistance)',
 });
-return {scenePrelude,fragmentSource,sourceTransmissionFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment,buildVolumeFragment,sceneMain,buildVolumeMain};
+return {scenePrelude,fragmentSource,sourceTransmissionFragment,sourceTransmissionReduceFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment,buildVolumeFragment,sceneMain,buildVolumeMain};
 }
 export const sceneShadersFor=perNightMode(mode=>buildSceneShaders(mode));
 /** The default program's scene passes. */
-export const {scenePrelude,fragmentSource,sourceTransmissionFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment}=sceneShadersFor('current');
+export const {scenePrelude,fragmentSource,sourceTransmissionFragment,sourceTransmissionReduceFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment}=sceneShadersFor('current');
