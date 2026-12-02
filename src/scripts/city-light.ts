@@ -11,7 +11,8 @@ export const citySignalShaderFor=perNightMode(mode=>`float cityLightSignal(float
   // The previous 1.8 exponent suppressed a 10% source by another 1.7 stops.
   // Keep the previous full-strength detail peak; apply this calibration to
   // overview, detail and scattered light alike, before spatial integration.
-  return .65*pow(.55,1.15)*pow(max(encoded,0.),1.3)*${nightScaleGlsl('city',mode)};
+  if(encoded<=0.)return 0.;
+  return (.65*pow(.55,1.15)*${nightScaleGlsl('city',mode)})*pow(encoded,1.3);
 }
 `);
 export const cityActivationShader=`float cityActivation(vec3 normal){
@@ -57,18 +58,25 @@ float cityUplightSignal(vec3 point) {
   vec2 radius=angular/vec2(6.283185307*max(.15,length(n.xy)),3.141592654);
   float lod=max(1.,log2(max(1.,radius.y*nightMapResolution.y)));
   float signal=cityLightSignal(blurredCitySample(uv,lod))*.28;
-  for(int i=0;i<6;i++){
-    float angle=(float(i)+.5)*1.047197551;
-    signal+=cityLightSignal(blurredCitySample(uv+vec2(cos(angle),sin(angle))*radius,lod))*.12;
-  }
+  vec2 rx=vec2(.866025404,.5)*radius;
+  signal+=cityLightSignal(blurredCitySample(uv+rx,lod))*.12;
+  signal+=cityLightSignal(blurredCitySample(uv+vec2(0.,radius.y),lod))*.12;
+  signal+=cityLightSignal(blurredCitySample(uv+vec2(-rx.x,rx.y),lod))*.12;
+  signal+=cityLightSignal(blurredCitySample(uv-rx,lod))*.12;
+  signal+=cityLightSignal(blurredCitySample(uv-vec2(0.,radius.y),lod))*.12;
+  signal+=cityLightSignal(blurredCitySample(uv+vec2(rx.x,-rx.y),lod))*.12;
   return signal;
 }
 vec3 cityUplight(vec3 point){
+  vec3 n=normalize(point);
+  float act=cityActivation(n);
+  if(act<=0.)return vec3(0.);
   float energy=cityUplightSignal(point);
+  if(energy<=0.)return vec3(0.);
   // Scattering mixes neighboring lamps. Keep the diffuse tint quieter than
   // individual sources, rather than projecting district color onto clouds.
-  vec3 tint=mix(vec3(1.,.80,.60),cityLampColor(normalize(point)),.25);
-  return tint*energy*cityActivation(normalize(point));
+  vec3 tint=mix(vec3(1.,.80,.60),cityLampColor(n),.25);
+  return tint*(energy*act);
 }
 // A diffuse cloud scatters part of the upward incident field toward the view.
 vec3 cityCloudLight(vec3 point){return cityUplight(point)*.35;}
@@ -83,17 +91,15 @@ vec3 cityHaze(vec3 ray,float groundDistance){
   float entry=max(0.,-b-sqrt(disc)),end=-b+sqrt(disc);
   if(groundDistance>0.)end=min(end,groundDistance);
   if(end<=entry)return vec3(0.);
-  vec3 midpoint=cameraPosition+ray*(entry+end)*.5;
-  if(dot(normalize(midpoint),sunDirection)>.02)return vec3(0.);
+  vec3 midNormal=normalize(cameraPosition+ray*(entry+end)*.5);
+  if(dot(midNormal,sunDirection)>.02)return vec3(0.);
   float nearest=clamp(-b,entry,end);
-  vec3 light=vec3(0.);
-  vec3 tint=mix(vec3(1.,.80,.60),cityLampColor(normalize(midpoint)),.25);
   // An illustrative, stable aerosol field, not observed weather. Clear air
   // contributes very little; denser patches remain local to emitting cities.
-  float aerosol=.012*mix(.35,1.,smoothstep(.25,.75,noise(normalize(midpoint)*83.+vec3(4.,19.,7.))));
+  float aerosol=.012*mix(.35,1.,smoothstep(.25,.75,noise(midNormal*83.+vec3(4.,19.,7.))));
   // Eight steps on each side of closest approach. Quadratic spacing resolves
   // the dense end even on long grazing paths, without temporal sample noise.
-  float extinction=0.;
+  float extinction=0.,scattered=0.;
   for(int side=0;side<2;side++)for(int i=0;i<8;i++){
     float u=float(i)/8.,v=float(i+1)/8.;
     float a=side==0?nearest-(nearest-entry)*(1.-u)*(1.-u):nearest+(end-nearest)*u*u;
@@ -101,20 +107,26 @@ vec3 cityHaze(vec3 ray,float groundDistance){
     float stepKm=(z-a)*6371.;
     if(stepKm<=0.)continue;
     vec3 point=cameraPosition+ray*(a+z)*.5;
-    vec3 n=normalize(point);
-    float height=max(0.,(length(point)-1.)*6371.);
+    float radius=length(point);
+    vec3 n=point/radius;
+    float height=max(0.,(radius-1.)*6371.);
     float tau=aerosol*exp(-height/1.2)*stepKm;
     float night=cityActivation(n);
-    // Broad scattering lobe for diffuse upward city light; no screen-space
-    // halo or emissive shell at high altitude. Bounded opacity at the limb.
-    float cosine=dot(n,-ray);
-    float phase=.8775/pow(1.1225-.7*cosine,1.5)*.07957747;
-    float energy=cityUplightSignal(point);
-    vec3 source=tint*energy;
-    light+=exp(-extinction)*(1.-exp(-tau))*source*night*phase;
+    if(night>0.){
+      float energy=cityUplightSignal(point);
+      if(energy>0.){
+        // Broad scattering lobe for diffuse upward city light; no screen-space
+        // halo or emissive shell at high altitude. Bounded opacity at the limb.
+        float cosine=dot(n,-ray);
+        float phase=.8775/pow(1.1225-.7*cosine,1.5)*.07957747;
+        scattered+=exp(-extinction)*(1.-exp(-tau))*energy*night*phase;
+      }
+    }
     extinction+=tau;
   }
-  return light;
+  if(scattered<=0.)return vec3(0.);
+  vec3 tint=mix(vec3(1.,.80,.60),cityLampColor(midNormal),.25);
+  return tint*scattered;
 }
 `);
 /** The default program's city lights. */

@@ -66,9 +66,9 @@ export const airglowRayShader=`vec3 airglowSegment(vec3 ray,float start,float en
   vec3 emission=vec3(0.);
   for(int i=0;i<16;i++) {
     vec3 point=cameraPosition+ray*(start+(float(i)+.5)*stepLength);
-    emission+=airglowDensity(point)*stepLength*6371.;
+    emission+=airglowDensity(point);
   }
-  return emission;
+  return emission*(stepLength*6371.);
 }
 vec3 airglowEmission(vec3 ray,float groundDistance){
   float b=dot(cameraPosition,ray),c=dot(cameraPosition,cameraPosition);
@@ -80,7 +80,9 @@ vec3 airglowEmission(vec3 ray,float groundDistance){
   float hole=b*b-c+inner*inner;
   float halfGap=sqrt(max(0.,hole));
   vec3 nearLight=airglowSegment(ray,start,min(end,-b-halfGap));
-  vec3 farLight=airglowSegment(ray,max(start,-b+halfGap),end);
+  float farStart=max(start,-b+halfGap);
+  if(farStart>=end)return nearLight;
+  vec3 farLight=airglowSegment(ray,farStart,end);
   // The far half is seen through the lower atmosphere. Its grazing optical
   // column (exponential atmosphere, 8 km scale height) prevents an abrupt
   // doubling of emission just above the solid limb. The near half is in front.
@@ -263,34 +265,41 @@ vec3 atmosphere(vec3 ray,float groundDistance,vec3 background,out vec3 scatter) 
   scatter=vec3(0.);
   const float outer=1.018835;
   const vec3 beta=airExtinction;
-  float b=dot(cameraPosition,ray);
-  float disc=b*b-dot(cameraPosition,cameraPosition)+outer*outer;
+  const vec3 betaLog2=-airExtinction*1.442695041;
+  const float invScaleH=-6371./8.*1.442695041;
+  float b=dot(cameraPosition,ray),c=dot(cameraPosition,cameraPosition);
+  float disc=b*b-c+outer*outer;
   if(disc<=0.)return background;
   float entry=max(0.,-b-sqrt(disc)),exitDistance=-b+sqrt(disc);
   if(groundDistance>0.)exitDistance=min(exitDistance,groundDistance);
   if(exitDistance<=entry)return background;
   float stepLength=(exitDistance-entry)/12.;
+  float halfStep=stepLength*.5;
   float opticalDepth=0.;
   float cosine=dot(ray,sunDirection);
+  float cs=dot(cameraPosition,sunDirection);
   float phase=.0596831*(1.+cosine*cosine);
   for(int i=0;i<12;i++) {
-    vec3 point=cameraPosition+ray*(entry+(float(i)+.5)*stepLength);
-    float density=exp(-max(0.,length(point)-1.)*6371./8.);
-    opticalDepth+=density*stepLength*.5;
-    float sb=dot(point,sunDirection);
-    float groundDisc=sb*sb-dot(point,point)+1.;
-    if(sb>=0. || groundDisc<0.) {
-      float sunLength=-sb+sqrt(max(0.,sb*sb-dot(point,point)+outer*outer));
+    float t=entry+(float(i)+.5)*stepLength;
+    float p2=c+t*(2.*b+t);
+    float density=exp2(max(0.,sqrt(max(0.,p2))-1.)*invScaleH);
+    float halfOpt=density*halfStep;
+    opticalDepth+=halfOpt;
+    float sb=cs+t*cosine;
+    float sbc=sb*sb-p2;
+    if(density>1e-6 && (sb>=0. || sbc+1.<0.)) {
+      float sunStep=(-sb+sqrt(max(0.,sbc+outer*outer)))*(1./6.);
       float sunDepth=0.;
       for(int j=0;j<6;j++) {
-        vec3 sunPoint=point+sunDirection*sunLength*(float(j)+.5)/6.;
-        sunDepth+=exp(-max(0.,length(sunPoint)-1.)*6371./8.)*sunLength/6.;
+        float s=(float(j)+.5)*sunStep;
+        sunDepth+=exp2(max(0.,sqrt(max(0.,p2+s*(2.*sb+s)))-1.)*invScaleH);
       }
-      scatter+=exp(-beta*(opticalDepth+sunDepth))*beta*density*stepLength*phase*solarIrradiance;
+      scatter+=exp2(betaLog2*(opticalDepth+sunDepth*sunStep))*density;
     }
-    opticalDepth+=density*stepLength*.5;
+    opticalDepth+=halfOpt;
   }
-  return max(vec3(0.),background*exp(-beta*opticalDepth)+scatter);
+  scatter*=beta*(stepLength*phase*solarIrradiance);
+  return max(vec3(0.),background*exp2(betaLog2*opticalDepth)+scatter);
 }
 ${solarAureoleShader}
 // Fixed mesospheric emission profiles, integrated along the visible ray.

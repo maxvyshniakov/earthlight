@@ -24,10 +24,14 @@ vec2 airglowActivity(vec3 normal){
   return vec2(1.,.65+.35*waves)*structure*visibility*airglowStrength;
 }
 vec3 airglowDensity(vec3 point){
-  float height=(length(point)-1.)*6371.;
-  vec2 activity=airglowActivity(normalize(point));
-  return (airglowAmber*activity.x*exp(-.5*pow((height-${layers.amberHeight})/${layers.amberWidth},2.))
-    +airglowGreen*activity.y*exp(-.5*pow((height-${layers.greenHeight})/${layers.greenWidth},2.)))/600.;
+  float radius=length(point);
+  float height=(radius-1.)*6371.;
+  float da=(height-${layers.amberHeight})/${layers.amberWidth};
+  float dg=(height-${layers.greenHeight})/${layers.greenWidth};
+  float ga=exp(-.5*da*da),gg=exp(-.5*dg*dg);
+  if(ga+gg<1e-4)return vec3(0.);
+  vec2 activity=airglowActivity(point/radius);
+  return (airglowAmber*activity.x*ga+airglowGreen*activity.y*gg)/600.;
 }
 vec3 nightSkyTransmission(vec3 point){
   float height=max(0.,(length(point)-1.)*6371.);
