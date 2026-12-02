@@ -344,6 +344,21 @@ vec3 cloudIntegral(vec3 ray,float groundDistance,out float transmission,out floa
   float viewSteps=clamp(ceil(pathLength*6371./.65),16.,96.);
 #endif
   float stepLength=pathLength/viewSteps;
+  float firstStep=0.,stopStep=viewSteps;
+#if defined(LEAN_SHADER_WORK) && !defined(MODIS_PATCH) && !defined(CLOUD_PROPERTIES) && !defined(SHARED_CLOUD_LIGHTING)
+  // Photographic clouds are strictly zero outside [0.8, 9.275] km. Clamp the
+  // loop indices onto the exact original uniform grid before ray setup.
+  const float rTop=1.+9.275/6371.,rBot=1.+.8/6371.;
+  float dTop=b*b-c+rTop*rTop;
+  if(dTop<=0.)return vec3(0.);
+  float t0=max(entry,-b-sqrt(dTop)),t1=min(exitDistance,-b+sqrt(dTop));
+  float dBot=b*b-c+rBot*rBot;
+  if(dBot>0.&&(innerDisc>0.||groundDistance>0.))t1=min(t1,-b-sqrt(dBot));
+  if(t1<=t0)return vec3(0.);
+  firstStep=max(0.,floor((t0-entry)/stepLength-.5));
+  stopStep=min(viewSteps,ceil((t1-entry)/stepLength+.5));
+  if(stopStep<=firstStep)return vec3(0.);
+#endif
   vec4 stormA,stormB;
   stormRaySources(ray,entry,exitDistance,stormA,stormB);
   vec3 scattered=vec3(0.);
@@ -363,14 +378,18 @@ vec3 cloudIntegral(vec3 ray,float groundDistance,out float transmission,out floa
 #ifdef SHARED_CLOUD_LIGHTING
   float shadowBlock=-1.,shadowStart=1.,shadowEnd=1.;
 #endif
-  for(int i=0;i<96;i++){
-    if(float(i)>=viewSteps)break;
-    if(transmission<.015)break;
-    vec3 point=cameraPosition+ray*(entry+(float(i)+.5)*stepLength);
-    float pixelFootprint=length(point-cameraPosition)/(resolution.y*FOCAL);
+  float stepCount=stopStep-firstStep;
+  float startT=entry+(firstStep+.5)*stepLength;
+  float invPixelFocal=${'1.'}/(resolution.y*FOCAL);
 #ifdef HALF_CLOUD_PASS
-    pixelFootprint*=2.;
+  invPixelFocal*=2.;
 #endif
+  for(int i=0;i<96;i++){
+    if(float(i)>=stepCount)break;
+    if(transmission<.015)break;
+    float t=startT+float(i)*stepLength;
+    vec3 point=cameraPosition+ray*t;
+    float pixelFootprint=t*invPixelFocal;
     float footprint=max(pixelFootprint,stepLength*.5);
     // The pixel's ellipse on the cloud top: its major axis grows as 1/cos of
     // the incidence, along the ray's horizontal direction. Filtering the minor
@@ -441,7 +460,7 @@ vec3 cloudIntegral(vec3 ray,float groundDistance,out float transmission,out floa
       light*=cloudPropertiesTint(point);
 #endif
       float opacity=1.-exp(-rho*stepLength*6371.);
-      weightedDistance+=transmission*opacity*(entry+(float(i)+.5)*stepLength);
+      weightedDistance+=transmission*opacity*t;
       scattered+=transmission*opacity*light;
       transmission*=1.-opacity;
     }
