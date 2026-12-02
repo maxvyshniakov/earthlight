@@ -82,6 +82,33 @@ float terrainSamplingWidthAt(vec2 uv){return terrainSamplingWidth();}
 #endif
 #ifdef TERRAIN_MAP
 uniform sampler2D terrainMap;
+float terrainWaterMask(vec2 uv){
+#ifdef CLOUD_EXPLICIT_LOD
+ return texture2DLodEXT(terrainMap,uv,0.).b;
+#else
+ return texture2D(terrainMap,continuousLongitude(uv),0.).b;
+#endif
+}
+vec3 terrainDataAtScale(vec2 uv,float du){
+ float baseLod=max(0.,log2(max(1.,du*terrainWidth)));
+#ifdef CLOUD_EXPLICIT_LOD
+ vec3 sampled=texture2DLodEXT(terrainMap,uv,baseLod).rgb;
+#else
+ vec3 sampled=texture2D(terrainMap,continuousLongitude(uv),baseLod).rgb;
+#endif
+#if defined(SHARED_TERRAIN_ENTRY) && defined(TERRAIN_STREAM)
+ if(terrainTileLayout.x>=1.){
+  vec4 fineEntry=terrainEntry(uv,true),coarseEntry=terrainEntry(uv,false);
+  sampled.rg=streamedTerrainEntries(uv,du,sampled,fineEntry,coarseEntry,1.).rg;
+  return sampled;
+ }
+#elif defined(TERRAIN_STREAM)
+ sampled.rg=streamedTerrain(uv,du*terrainSamplingWidthAt(uv),sampled).rg;
+#elif defined(TERRAIN_TILES)
+ sampled.rg=detailedTerrain(uv,du*terrainSamplingWidthAt(uv),sampled).rg;
+#endif
+ return sampled;
+}
 vec3 terrainData(vec2 uv,float lod){
 #if defined(SHARED_TERRAIN_ENTRY) && defined(TERRAIN_STREAM)
  if(terrainTileLayout.x>=1.){
@@ -112,6 +139,8 @@ vec3 terrainData(vec2 uv,float lod){
  return base;
 }
 #else
+float terrainWaterMask(vec2 uv){return 0.;}
+vec3 terrainDataAtScale(vec2 uv,float du){return vec3(0.);}
 vec3 terrainData(vec2 uv,float lod){return vec3(0.);}
 #endif
 float terrainHeight(vec3 point,float lod){
@@ -130,7 +159,8 @@ float terrainIntersection(vec3 ray,float seaDistance){
  // that shell; a ray that never descends to it cannot meet the terrain.
  // The margin covers two texels of bilinear reach in the 4K global map.
  float ceiling=terrainTrackBound(normalize(cameraPosition+ray*start),normalize(cameraPosition+ray*end),.0031);
- if(ceiling>=0.&&ceiling<outer-1.){
+ if(ceiling==0.)return seaDistance;
+ if(ceiling>0.&&ceiling<outer-1.){
    float top=1.+ceiling,boundDisc=b*b-c+top*top;
    if(boundDisc<=0.)return seaDistance;
    start=max(start,-b-sqrt(boundDisc));
@@ -176,10 +206,18 @@ vec3 terrainNormal(vec3 point,float distance){
  float texels=pixel*width/(6.2831853*max(.15,length(n.xy)));
  float lod=max(0.,log2(max(1.,texels)));
  float du=exp2(lod)/width;
+#if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
+ if(terrainTrackBound(n,n,du*12.6+.0031)==0.)return n;
+#endif
  vec3 e=normalize(vec3(-n.y,n.x,0.)),north=cross(n,e);
  vec2 ua=uv+vec2(du,0.),ub=uv-vec2(du,0.),uc=uv+vec2(0.,du*2.),ud=uv-vec2(0.,du*2.);
+#ifdef LEAN_SHADER_WORK
+ vec3 a=terrainDataAtScale(ua,du),b=terrainDataAtScale(ub,du);
+ vec3 c=terrainDataAtScale(uc,du),d=terrainDataAtScale(ud,du);
+#else
  vec3 a=terrainData(ua,lod+log2(terrainSamplingWidthAt(ua)/width)),b=terrainData(ub,lod+log2(terrainSamplingWidthAt(ub)/width));
  vec3 c=terrainData(uc,lod+log2(terrainSamplingWidthAt(uc)/width)),d=terrainData(ud,lod+log2(terrainSamplingWidthAt(ud)/width));
+#endif
  vec2 slopes=vec2(dot(a.rg-b.rg,vec2(65280.,255.)),dot(c.rg-d.rg,vec2(65280.,255.)))*8./6371000.;
  slopes/=vec2(12.5663706*du*max(.02,length(n.xy)),12.5663706*du);
  return normalize(n-e*slopes.x-north*slopes.y);
@@ -190,9 +228,14 @@ float terrainLightVisibility(vec3 point,vec3 lightDirection){
  // residual error of the view-ray intersection. Filter sub-pixel occluders and
  // include a pixel-sized penumbra; distant DEM samples must not create stipple.
  vec3 radial=normalize(point);
+ float footprint=length(point-cameraPosition)/(resolution.y*FOCAL*max(.12,-dot(radial,normalize(point-cameraPosition))));
+#if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
+ const float reach=40000./6371000.;
+ float earlyCeiling=terrainTrackBound(radial,normalize(radial+lightDirection*reach),.0031+2.*max(footprint*.5,reach*.00465)+.0001);
+ if(earlyCeiling==0.&&dot(radial,lightDirection)>=0.)return 1.;
+#endif
  float width=terrainSamplingWidthAt(earthUV(radial));
  float texel=6.2831853/width;
- float footprint=length(point-cameraPosition)/(resolution.y*FOCAL*max(.12,-dot(radial,normalize(point-cameraPosition))));
  float bias=12./6371000.;
  vec3 origin=radial*(1.+terrainHeight(point,0.)+bias);
  float visibility=1.;
@@ -200,7 +243,6 @@ float terrainLightVisibility(vec3 point,vec3 lightDirection){
 #if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
  // Once the rising ray clears every sample the regional bound allows, all
  // remaining clearances are positive and cannot lower the visibility.
- const float reach=40000./6371000.;
  float ceiling=terrainTrackBound(radial,normalize(origin+lightDirection*reach),.0031+2.*max(footprint*.5,reach*.00465));
  float clearRadius=ceiling>=0.?1.+ceiling:2.;
 #endif

@@ -16,6 +16,21 @@ vec2 continuousLongitude(vec2 uv){
 `;
 // Equirectangular albedo: longitude wraps, but its pixel footprint must not.
 export const surfaceMapShader=continuousLongitudeShader+`
+#ifdef SKY_EXPLICIT_GRAD
+vec4 surfaceMapGrad(vec2 uv){
+ vec2 dx=dFdx(uv),dy=dFdy(uv);
+ dx.x-=floor(dx.x+.5);dy.x-=floor(dy.x+.5);
+ return vec4(dx,dy);
+}
+vec4 surfaceMapSampleGrad(sampler2D map,vec2 uv,vec4 grad){
+ return texture2DGradEXT(map,uv,grad.xy,grad.zw);
+}
+#else
+vec4 surfaceMapGrad(vec2 uv){return vec4(0.);}
+vec4 surfaceMapSampleGrad(sampler2D map,vec2 uv,vec4 grad){
+ return texture2D(map,continuousLongitude(uv),-16.);
+}
+#endif
 vec4 surfaceMapSample(sampler2D map,vec2 uv){
 #ifdef SKY_EXPLICIT_GRAD
  vec2 dx=dFdx(uv),dy=dFdy(uv);

@@ -383,6 +383,9 @@ const sceneMain=`void main() {
   vec3 galacticLight=milkyWay(earthRay)*galaxyAmount;
   vec3 color=vec3(0.);
   float cssHeight=resolution.y/pixelRatio;
+#ifdef LEAN_SHADER_WORK
+  if(skyMask>0.){
+#endif
   // The same LVLH camera projects the ground, Sun and inertial sky.
   vec3 stars=texture2D(starMap,uv).rgb;
   vec3 catalogLight=mix(pow(stars,vec3(2.2)),stars,starsLinear)${readPreExposed};
@@ -419,7 +422,13 @@ const sceneMain=`void main() {
   // Legacy composition encoding, decoded before the linear HDR output.
   color=pow(max(color,vec3(0.)),vec3(1./2.2));
   color*=skyMask;
-${solarImageShader()}  if (skyMask < 1.) {
+#ifdef LEAN_SHADER_WORK
+  }
+#endif
+#ifndef SEPARATE_WORLD_PASS
+${solarImageShader()}#endif
+  bool surfaceLinearReady=false;
+  if (skyMask < 1.) {
     float distance=groundDistance>0.?groundDistance:max(0.,-b-sqrt(max(0.,discriminant)));
     vec3 surfacePoint=cameraPosition+earthRay*distance;
     vec3 geo=normalize(surfacePoint);
@@ -434,8 +443,14 @@ ${solarImageShader()}  if (skyMask < 1.) {
     // Equirectangular texels narrow with latitude. Without this factor the
     // polar cap selects unresolved tile detail in wedges meeting at the pole.
     float footprint=distance*13751./(resolution.y*FOCAL*max(.02,-dot(geo,earthRay))*max(.02,length(geo.xy)));
+#ifdef LEAN_SHADER_WORK
+    vec4 mapGrad=surfaceMapGrad(mapUV);
+    vec3 albedo=pyramidDay(mapUV,footprint,detailedDay(mapUV,footprint,surfaceMapSampleGrad(surfaceMap,mapUV,mapGrad).rgb));
+    float water=terrainReady>.5?terrainWaterMask(mapUV):1.-smoothstep(.01,.065,albedo.g-albedo.b*.65);
+#else
     vec3 albedo=pyramidDay(mapUV,footprint,detailedDay(mapUV,footprint,surfaceAlbedo(mapUV)));
     float water=terrainReady>.5?terrainData(mapUV,0.).b:1.-smoothstep(.01,.065,albedo.g-albedo.b*.65);
+#endif
 #ifdef CLOUD_PROPERTIES
     // The measured day's sea ice, which the day map lacks; footprint counts
     // 86,400-wide day-map texels per pixel.
@@ -444,7 +459,11 @@ ${solarImageShader()}  if (skyMask < 1.) {
     water-=seaIce;
 #endif
     vec3 surface=vec3(0.);
+#ifdef LEAN_SHADER_WORK
+    float lamp=night>0.?detailedNight(mapUV,footprint,surfaceMapSampleGrad(nightMap,mapUV,mapGrad).r):0.;
+#else
     float lamp=detailedNight(mapUV,footprint,cityEmission(mapUV));
+#endif
     float groundShadow=direct>0.?cloudShadowAlong(surfacePoint+sunDirection*.00003,sunDirection)*terrainSunVisibility(surfacePoint):1.;
     vec3 surfaceSunTransmission=sunlightTransmission(surfacePoint,sunDirection);
     vec3 incidentSun=surfaceSunTransmission*vec3(1.,.97,.92);
@@ -458,18 +477,25 @@ ${solarImageShader()}  if (skyMask < 1.) {
     surface+=albedo*pow(dayIrradiance*solarIrradiance/3.141592654,vec3(1./2.2));
     surface+=vec3(.024,.026,.036)*twilight;
     vec3 moonDirection=moonDirectionAt(surfacePoint);
+    float lunarGeo=dot(geo,moonDirection);
+    float lunarDirect=max(0.,dot(normal,moonDirection))*smoothstep(-.005,.005,lunarGeo);
+#ifdef LEAN_SHADER_WORK
+    vec3 incidentMoon=solar<.08&&(lunarDirect>0.||(water>.001&&lunarGeo>0.))?moonlightAt(surfacePoint):vec3(0.);
+    vec3 albedoLinear=solar<.08?pow(albedo,vec3(2.2)):vec3(0.);
+#else
     vec3 incidentMoon=solar<.08?moonlightAt(surfacePoint):vec3(0.);
-    float lunarDirect=max(0.,dot(normal,moonDirection))*smoothstep(-.005,.005,dot(geo,moonDirection));
+    vec3 albedoLinear=pow(albedo,vec3(2.2));
+#endif
     float lunarShadow=solar<.08&&lunarDirect*lunarIrradiance>.0001?cloudShadowAlong(surfacePoint,moonDirection):1.;
-    vec3 lunarDiffuse=pow(albedo,vec3(2.2))*incidentMoon*lunarDirect*lunarShadow/3.141592654;
+    vec3 lunarDiffuse=albedoLinear*incidentMoon*lunarDirect*lunarShadow/3.141592654;
     // Diffuse downwelling light belongs to the emitting atmosphere, not the
     // observer. The same point receives it from every camera altitude.
-    bool skyDiffuseNeeded=solar<.08;
+    bool skyDiffuseNeeded=solar<.08${PHYSICAL_NIGHT?'':'&&water<.999'};
     vec3 nightSky=skyDiffuseNeeded?airglowIrradiance(surfacePoint)+galacticIrradiance(geo)*nightSkyTransmission(surfacePoint):vec3(0.);
     float skyShadow=skyDiffuseNeeded?cloudShadowAlong(surfacePoint,geo):1.;
     // With physical night light the sea returns ~6% of the diffuse sky
     // (Fresnel reflection of a uniform sky plus water-leaving light).
-    vec3 skyDiffuse=${PHYSICAL_NIGHT?'mix(pow(albedo,vec3(2.2)),vec3(.06),water)':'pow(albedo,vec3(2.2))'}*nightSky*skyShadow/3.141592654
+    vec3 skyDiffuse=${PHYSICAL_NIGHT?'mix(albedoLinear,vec3(.06),water)':'albedoLinear'}*nightSky*skyShadow/3.141592654
       *max(0.,dot(normal,geo))${PHYSICAL_NIGHT?'':'*(1.-water)'};
     vec3 reflected=vec3(0.);
     if(water>.001){
@@ -478,7 +504,7 @@ ${solarImageShader()}  if (skyMask < 1.) {
       // and evaluate the three sea-state noise fields once for both lights.
       float glintFootprint=distance/(resolution.y*FOCAL*max(.05,-dot(geo,earthRay)));
       bool sunGlinting=dot(geo,sunDirection)>0.;
-      bool moonGlinting=max(incidentMoon.r,max(incidentMoon.g,incidentMoon.b))>0.&&dot(geo,moonDirection)>0.;
+      bool moonGlinting=max(incidentMoon.r,max(incidentMoon.g,incidentMoon.b))>0.&&lunarGeo>0.;
       if(dot(geo,-earthRay)>0.&&(sunGlinting||moonGlinting)){
         vec3 waveAlong,waveAcross;vec2 waveVariance;
         oceanSurface(geo,glintFootprint,waveAlong,waveAcross,waveVariance);
@@ -501,25 +527,35 @@ ${solarImageShader()}  if (skyMask < 1.) {
       if(moonGlint>.0001)reflected+=incidentMoon*moonGlint*lunarShadow;
 #endif
     }
-    surface=pow(pow(max(surface,vec3(0.)),vec3(2.2))+lunarDiffuse+skyDiffuse+reflected*water,vec3(1./2.2));
     // Emission preserves lamp color and contrast. The camera's highlight
     // shoulder, after cloud/air extinction, owns saturation toward white.
     vec3 cityRadiance=vec3(0.);
-    float citySignal=cityLightSignal(lamp);
 #ifdef LEAN_SHADER_WORK
-    // The lamp tint only matters where lights are both present and switched on.
-    vec3 cityColor=night*citySignal>0.?cityLampColor(geo):vec3(0.);
+    if(night>0.&&lamp>0.){
+      float citySignal=cityLightSignal(lamp);
+      if(citySignal>0.)cityRadiance=cityLampColor(geo)*citySignal;
+    }
+    vec3 surfaceLinear=pow(max(surface,vec3(0.)),vec3(2.2))+lunarDiffuse+skyDiffuse+reflected*water+cityRadiance*night;
+    if(skyMask<=0.&&mapsReady*surfaceEnabled>=1.){
+      color=max(surfaceLinear,vec3(0.));
+      surfaceLinearReady=true;
+    }else{
+      surface=pow(max(surfaceLinear,vec3(0.)),vec3(1./2.2));
+      color+=ground*mix(original,surface,mapsReady*surfaceEnabled);
+    }
 #else
+    surface=pow(pow(max(surface,vec3(0.)),vec3(2.2))+lunarDiffuse+skyDiffuse+reflected*water,vec3(1./2.2));
+    float citySignal=cityLightSignal(lamp);
     vec3 cityColor=cityLampColor(geo);
-#endif
     cityRadiance=cityColor*citySignal;
     surface=pow(pow(max(surface,vec3(0.)),vec3(2.2))+cityRadiance*night,vec3(1./2.2));
     color+=ground*mix(original,surface,mapsReady*surfaceEnabled);
+#endif
   }
 
   // Material/exposure grades above retain the accepted photographic response.
   // All subsequent cloud, air and emission compositing stays in linear light.
-  color=pow(max(color,vec3(0.)),vec3(2.2));
+  if(!surfaceLinearReady)color=pow(max(color,vec3(0.)),vec3(2.2));
 #ifdef SEPARATE_WORLD_PASS
 #ifdef COMPACT_WORLD_PASS
   // Store the terrain correction, not the full orbital distance. Its small
