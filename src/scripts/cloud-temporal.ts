@@ -1,4 +1,4 @@
-import {textureImage2D,drawBuffersApi,halfFloatTarget} from './webgl-context.ts';
+import {textureImage2D,drawBuffersApi,halfFloatTarget,isWebGL2} from './webgl-context.ts';
 import {preExposure,PRE_EXPOSED_MAX} from './pre-exposure';
 import {perNightMode} from './physical-night';
 
@@ -150,6 +150,7 @@ type Target={framebuffer:WebGLFramebuffer;textures:WebGLTexture[]};
 export class TemporalClouds {
   private fresh:Target[]=[];
   private resolved:Target[]=[];
+  private resolvedDepth:WebGLTexture|null=null;
   private width=0;private height=0;
   private current=0;
   parity=0;
@@ -163,16 +164,26 @@ export class TemporalClouds {
   }
   constructor(private gl:WebGLRenderingContext){
     this.drawBuffers=drawBuffersApi(gl)!;this.pixelType=halfFloatTarget(gl)!;
-    try{this.fresh=[this.target(true),this.target(true)];this.resolved=[this.target(false),this.target(false)];this.allocate(2,2);}
+    try{
+      if(isWebGL2(gl)){
+        const depth=gl.createTexture();if(!depth)throw Error('Cannot allocate temporal clouds');
+        gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,depth);
+        for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
+        for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
+        this.resolvedDepth=depth;
+      }
+      this.fresh=[this.target(true),this.target(true)];this.resolved=[this.target(false,this.resolvedDepth),this.target(false,this.resolvedDepth)];this.allocate(2,2);
+    }
     catch(error){this.dispose();throw error;}
     finally{gl.bindFramebuffer(gl.FRAMEBUFFER,null);}
   }
-  private target(interpolated:boolean):Target{
+  private target(interpolated:boolean,sharedDepth:WebGLTexture|null=null):Target{
     const gl=this.gl,framebuffer=gl.createFramebuffer();if(!framebuffer)throw Error('Cannot allocate temporal clouds');
     // Computed radiance is resampled between columns when reprojected; depth
     // metadata (including the sky sentinel) must never be blended.
     const linear=interpolated&&halfFloatTarget(this.gl,true)!==null;
     const textures=[0,1].map(index=>{
+      if(index===1&&sharedDepth)return sharedDepth;
       const texture=gl.createTexture();if(!texture)throw Error('Cannot allocate temporal clouds');
       gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,texture);
       for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
@@ -181,11 +192,15 @@ export class TemporalClouds {
     });
     return {framebuffer,textures};
   }
-  private attach(target:Target,width:number,height:number){
+  private attach(target:Target,width:number,height:number,allocateDepth=true){
     const gl=this.gl;gl.bindFramebuffer(gl.FRAMEBUFFER,target.framebuffer);
     target.textures.forEach((texture,index)=>{
-      gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,texture);
-      textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,this.pixelType,null);
+      const sharedR16F=index===1&&texture===this.resolvedDepth&&isWebGL2(gl);
+      if(!sharedR16F||allocateDepth){
+        gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,texture);
+        const fmt=sharedR16F?(gl as WebGL2RenderingContext).RED:gl.RGBA;
+        textureImage2D(gl,gl.TEXTURE_2D,0,fmt,width,height,0,fmt,this.pixelType,null);
+      }
       gl.framebufferTexture2D(gl.FRAMEBUFFER,this.drawBuffers.COLOR_ATTACHMENT0_WEBGL+index,gl.TEXTURE_2D,texture,0);
     });
     this.drawBuffers.drawBuffersWEBGL([this.drawBuffers.COLOR_ATTACHMENT0_WEBGL,this.drawBuffers.COLOR_ATTACHMENT1_WEBGL]);
@@ -194,7 +209,7 @@ export class TemporalClouds {
   private allocate(width:number,height:number){
     if(width===this.width&&height===this.height)return;
     for(const target of this.fresh)this.attach(target,Math.ceil(width/2),height);
-    for(const target of this.resolved)this.attach(target,width,height);
+    this.resolved.forEach((target,i)=>this.attach(target,width,height,i===0));
     this.width=width;this.height=height;this.historyValid=false;
   }
   /** Bind the half-width target for this frame's columns. */
@@ -220,7 +235,11 @@ export class TemporalClouds {
   invalidate(){this.historyValid=false;}
   dispose(){
     const gl=this.gl;
-    for(const target of [...this.fresh,...this.resolved]){target.textures.forEach(texture=>gl.deleteTexture(texture));gl.deleteFramebuffer(target.framebuffer);}
+    for(const target of [...this.fresh,...this.resolved]){
+      target.textures.forEach(texture=>{if(texture!==this.resolvedDepth)gl.deleteTexture(texture);});
+      gl.deleteFramebuffer(target.framebuffer);
+    }
+    if(this.resolvedDepth){gl.deleteTexture(this.resolvedDepth);this.resolvedDepth=null;}
     this.fresh=[];this.resolved=[];
   }
 }

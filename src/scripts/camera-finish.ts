@@ -1,10 +1,10 @@
-import {halfFloatTarget,textureImage2D} from './webgl-context.ts';
+import {halfFloatTarget,prepareShaderSource,textureImage2D} from './webgl-context.ts';
 import type {ShaderProgramBatch} from './shader-programs';
 import { sceneImageShader } from './scene-image';
 import { CameraDefocus } from './camera-defocus';
 import { CameraGlare, FIELD_LEVEL_SPREAD, GLARE_MAX_LEVELS, GLARE_SOLAR_CAP, SOLAR_PSF_REACH } from './camera-glare';
 import { FRAME_SCATTER_FRACTION, SOLAR_IRRADIANCE, SOLAR_RADIUS, SOLAR_SCATTER_FRACTION, VEIL_COMPONENTS } from './solar-light';
-import { fieldReflectionShader, lensReflectionShader } from './lens-reflections';
+import { FRONT_BARREL, fieldReflectionShader, lensReflectionShader } from './lens-reflections';
 import { lensDirtShader } from './lens-dirt';
 import { sceneColorShader } from './scene-color';
 import { poissonQuantiles, POISSON_COLUMNS, POISSON_ROWS, GRAIN_AMOUNT, LOOK_ELECTRONS, LOOK_ISO_GAIN_MAX, SENSOR_ELECTRONS, SENSOR_ROWS } from './sensor-noise';
@@ -95,11 +95,100 @@ float sensorChannel(float opticalSignal,float isoGain,vec2 seed) {
 // This photographic approximation preserves the existing peak-energy curve.
 ${cameraHighlightsShader}`;
 
+const vertexSourceFor=perNightMode(mode=>{
+const PRE_EXPOSURE=preExposure(mode);
+return `attribute vec2 position;
+#if __VERSION__ >= 300
+precision highp float;
+precision highp sampler2D;
+uniform vec2 resolution;
+uniform float grainFrame;
+uniform float exposureEV;
+uniform sampler2D exposureState;
+${PRE_EXPOSURE?'uniform sampler2D sceneState;\n':''}uniform vec3 moonGhost;
+uniform vec3 sunGhost;
+uniform float sunReflectionAmount;
+uniform vec4 pointGhosts[3];
+uniform float pointGhostAmount;
+uniform sampler2D sourceAttenuation;
+uniform float hasAttenuation;
+uniform float zoomExcess;
+uniform float reflectionLevelCount;
+uniform float reflectionFieldWeight;
+#define FOCAL (1.25*(1.+zoomExcess))
+${sceneColorShader}
+${cameraModelShaderFor(mode)}
+flat out vec4 vCamera;
+flat out vec4 vFrame;
+flat out vec3 vMoonFlux;
+flat out vec3 vSunReflectFlux;
+flat out vec4 vSunVeilFlux;
+flat out vec3 vPointFlux0;
+flat out vec3 vPointFlux1;
+flat out vec3 vPointFlux2;
+float vsHash(vec2 p){vec3 p3=fract(vec3(p.xyx)*.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
+float vsFieldShare(vec2 source,float aspect){
+  if(reflectionLevelCount<=1.5)return 0.;
+  vec2 uv=source/vec2(aspect,1.)+.5;
+  vec2 w=smoothstep(0.,.04,uv)*smoothstep(1.,.96,uv);
+  return reflectionFieldWeight*w.x*w.y;
+}
+vec3 vsSourceEnergy(float column){
+  return hasAttenuation>.5?textureLod(sourceAttenuation,vec2(column,.5),0.).rgb:vec3(1.);
+}
+float vsFrontBarrelOpen(vec2 source,float fNumber){
+  float rim=${FRONT_BARREL.radius}*1.02*max(1.,fNumber/3.20);
+  return rim*length(source)/${1.25*FRONT_BARREL.field}<rim+1.?1.:0.;
+}
+void main(){
+  gl_Position=vec4(position,0.,1.);
+  float automaticEV=decodeCameraEV(textureLod(exposureState,vec2(.5),0.).rg);
+  vec4 camera=cameraProgram(automaticEV);
+  vCamera=camera;
+  float sceneScale=${PRE_EXPOSURE?'exp2(-decodeCameraEV(textureLod(sceneState,vec2(.5),0.).rg))':'1.'};
+  float exposureScale=exp2(.5+exposureEV)*camera.y;
+  vec2 grainSeed=vec2(vsHash(vec2(grainFrame,19.3)),vsHash(vec2(71.7,grainFrame)))*256.;
+  vFrame=vec4(sceneScale,exposureScale,grainSeed);
+  float aspect=resolution.x/resolution.y;
+  vMoonFlux=moonGhost.z>0.&&vsFrontBarrelOpen(moonGhost.xy,camera.x)>.5?moonGhost.z*vsSourceEnergy(.1)*(1.-vsFieldShare(moonGhost.xy,aspect)):vec3(0.);
+  vec3 sunEnergy=sunGhost.z>0.?sunGhost.z*vsSourceEnergy(.3):vec3(0.);
+  float projectionArea=FOCAL*FOCAL*pow(1.+dot(sunGhost.xy,sunGhost.xy)/(FOCAL*FOCAL),1.5);
+  vSunReflectFlux=sunGhost.z>0.&&sunReflectionAmount>0.&&vsFrontBarrelOpen(sunGhost.xy,camera.x)>.5?sunEnergy*${SOLAR_IRRADIANCE}*projectionArea*sunReflectionAmount:vec3(0.);
+  float sunAcceptance=1.-smoothstep(.8,1.4,length(sunGhost.xy)/1.25);
+  vSunVeilFlux=vec4(sceneToOutputLinear(vec3(1.,.97,.92))*sunEnergy*${SOLAR_IRRADIANCE*SOLAR_SCATTER_FRACTION}*sunAcceptance,projectionArea/${SOLAR_SCATTER_FRACTION});
+  vec3 pf[3];
+  for(int i=0;i<3;i++){
+    vec4 s=pointGhosts[i];
+    if(pointGhostAmount>0.&&s.z>0.&&vsFrontBarrelOpen(s.xy,camera.x)>.5){
+      float bv=clamp(s.w,-.35,2.);
+      vec3 tint=bv<.45?mix(vec3(.64,.76,1.),vec3(1.),(bv+.35)/.8):mix(vec3(1.),vec3(1.,.62,.35),(bv-.45)/1.55);
+      pf[i]=s.z*pointGhostAmount*pow(tint,vec3(2.2))*vsSourceEnergy((float(i)+2.5)/5.)*(1.-vsFieldShare(s.xy,aspect));
+    }else pf[i]=vec3(0.);
+  }
+  vPointFlux0=pf[0];vPointFlux1=pf[1];vPointFlux2=pf[2];
+}
+#else
+void main(){gl_Position=vec4(position,0.,1.);}
+#endif
+`;
+});
+
 const fragmentSourceFor=perNightMode(mode=>{
 const PRE_EXPOSURE=preExposure(mode),sensor=physicalNight(mode)?'nightSensorChannel':'sensorChannel';
 return `
 precision highp float;
 precision highp sampler2D;
+#if __VERSION__ >= 300
+flat in vec4 vCamera;
+flat in vec4 vFrame;
+flat in vec3 vMoonFlux;
+flat in vec3 vSunReflectFlux;
+flat in vec4 vSunVeilFlux;
+flat in vec3 vPointFlux0;
+flat in vec3 vPointFlux1;
+flat in vec3 vPointFlux2;
+float max3(vec3 v){return max(v.r,max(v.g,v.b));}
+#endif
 uniform sampler2D scene;
 uniform vec2 resolution;
 uniform float pixelRatio;
@@ -153,6 +242,20 @@ vec3 sourceEnergy(float column){
 }
 vec3 reflectionsAt(vec2 p,float aspect){
   vec3 result=vec3(0.);
+#if __VERSION__ >= 300
+  // Frame-constant source fluxes, attenuation and front-barrel visibility
+  // are hoisted to the 3-vertex shader so occluded sources skip all paths.
+  ghostSourceRadius=moonGhostRadius*FOCAL;
+  if(max3(vMoonFlux)>0.)result+=lensReflections(p,moonGhost.xy,aspect,1.)*vMoonFlux;
+  if(max3(vSunReflectFlux)>0.){
+    ghostSourceRadius=${SOLAR_RADIUS}*FOCAL;
+    result+=lensReflections(p,sunGhost.xy,aspect,1.)*vSunReflectFlux;
+  }
+  ghostSourceRadius=0.;
+  if(max3(vPointFlux0)>0.)result+=lensReflections(p,pointGhosts[0].xy,aspect,0.)*vPointFlux0;
+  if(max3(vPointFlux1)>0.)result+=lensReflections(p,pointGhosts[1].xy,aspect,0.)*vPointFlux1;
+  if(max3(vPointFlux2)>0.)result+=lensReflections(p,pointGhosts[2].xy,aspect,0.)*vPointFlux2;
+#else
   // The Moon is as wide as the Sun; at long focal lengths its disk, not the
   // aperture, sets the size of a reflection.
   ghostSourceRadius=moonGhostRadius*FOCAL;
@@ -178,6 +281,7 @@ vec3 reflectionsAt(vec2 p,float aspect){
         *(1.-fieldShare(source.xy,aspect));
     }
   }
+#endif
   return lensToOutputLinear(result)*lensReflectance;
 }
 // Forward scatter is separate from the colored reflection ghosts. Kernels
@@ -187,7 +291,11 @@ vec3 reflectionsAt(vec2 p,float aspect){
 // breaks the round kernel into lobes fixed to the lens (veilPatternRGB,
 // lens-dirt.ts) without changing its integral.
 vec3 solarVeil(vec2 p){
+#if __VERSION__ >= 300
+  if(max3(vSunVeilFlux.rgb)<=0.)return vec3(0.);
+#else
   if(sunGhost.z<=0.)return vec3(0.);
+#endif
   vec2 delta=(p-sunGhost.xy)/FOCAL;
   float r2=dot(delta,delta);
   // The smudges and the cleaning swirl the Sun's beam currently crosses take
@@ -197,17 +305,26 @@ vec3 solarVeil(vec2 p){
   vec2 sunAngle=atan(sunGhost.xy/FOCAL);
   float lobes=smudgeShare(sunAngle);
   float kernel=(1.-lobes)*(${VEIL_COMPONENTS.map(({share,scale})=>`${share.toFixed(4)}/(3.14159265*${(scale*scale).toFixed(8)})*pow(1.+r2/${(scale*scale).toFixed(8)},-2.)`).join('+')});
+#if __VERSION__ >= 300
+  return vSunVeilFlux.rgb*(kernel*veilPatternRGB(delta)+smudgeVeilRGB(delta,sunAngle));
+#else
   float acceptance=1.-smoothstep(.8,1.4,length(sunGhost.xy)/1.25);
   return sceneToOutputLinear(vec3(1.,.97,.92))*sourceEnergy(.3)*sunGhost.z
     *${SOLAR_IRRADIANCE*SOLAR_SCATTER_FRACTION}*(kernel*veilPatternRGB(delta)+smudgeVeilRGB(delta,sunAngle))*acceptance;
+#endif
 }
 // Window dust lit from behind by the Sun (lens-dirt.ts): out-of-focus specks
 // a few 1e-6 of the solar flux each, so they show only in heavy flare.
 vec3 solarDustGlints(vec2 p){
+#if __VERSION__ >= 300
+  if(max3(vSunVeilFlux.rgb)<=0.)return vec3(0.);
+  return vSunVeilFlux.rgb*vSunVeilFlux.a*dustGlints(p,sunGhost.xy,4./cameraPupilScale);
+#else
   if(sunGhost.z<=0.)return vec3(0.);
   float acceptance=1.-smoothstep(.8,1.4,length(sunGhost.xy)/1.25);
   float projectionArea=FOCAL*FOCAL*pow(1.+dot(sunGhost.xy,sunGhost.xy)/(FOCAL*FOCAL),1.5);
   return sceneToOutputLinear(vec3(1.,.97,.92))*sourceEnergy(.3)*sunGhost.z*${SOLAR_IRRADIANCE}*projectionArea*dustGlints(p,sunGhost.xy,4./cameraPupilScale)*acceptance;
+#endif
 }
 // The rest of the frame scatters with the same kernel (CameraGlare). Glare
 // moves light: what the pyramid spreads out is taken from where it was.
@@ -276,8 +393,12 @@ vec3 shutterImage(vec2 uv,vec2 shift,vec2 p,float aspect){
   return sum/weight;
 }
 ${physicalNight(mode)?nightSensorShader:''}${cameraSensorShader}void main() {
+#if __VERSION__ >= 300
+  vec4 camera=vCamera;
+#else
   float automaticEV=decodeCameraEV(texture2D(exposureState,vec2(.5)).rg);
   vec4 camera=cameraProgram(automaticEV);
+#endif
   cameraOpening=camera.w;
   cameraPupilScale=4./camera.x;
   ghostFocalScale=FOCAL/1.25;
@@ -290,19 +411,28 @@ ${physicalNight(mode)?nightSensorShader:''}${cameraSensorShader}void main() {
   float aspect=resolution.x/resolution.y;
   vec2 p=(uv-.5)*vec2(aspect,1.);
   vec3 linear=shutterImage(uv,shift,p,aspect);
-${PRE_EXPOSURE?'  float sceneScale=exp2(-decodeCameraEV(texture2D(sceneState,vec2(.5)).rg));\n  linear*=sceneScale;\n':''}  // Ghost paths have their own conjugates; focus changes their size/softness
+${PRE_EXPOSURE?'#if __VERSION__ >= 300\n  float sceneScale=vFrame.x;\n#else\n  float sceneScale=exp2(-decodeCameraEV(texture2D(sceneState,vec2(.5)).rg));\n#endif\n  linear*=sceneScale;\n':''}  // Ghost paths have their own conjugates; focus changes their size/softness
   // in apertureGhost instead of convolving them with the scene's pupil.
   if(glareAmount>.5)linear+=${FRAME_SCATTER_FRACTION.toFixed(5)}*(texture2D(glare,uv).rgb${PRE_EXPOSURE?'*sceneScale':''}-glareSource(linear,p));
   // The lens barrel's bore shades the veil where it shades its own ghost.
+#if __VERSION__ >= 300
+  float barrelShade=max3(vSunVeilFlux.rgb)>0.?mix(1.,barrelVeilShadow(p,sunGhost.xy),clamp(sunReflectionAmount,0.,1.)):1.;
+#else
   float barrelShade=sunGhost.z>0.?mix(1.,barrelVeilShadow(p,sunGhost.xy),clamp(sunReflectionAmount,0.,1.)):1.;
+#endif
   linear+=reflectionsAt(p,aspect)+fieldReflections(p,aspect)${PRE_EXPOSURE?'*sceneScale':''}*sunReflectionAmount*lensReflectance*reflectionFieldWeight+solarVeil(p)*barrelShade+solarDustGlints(p);
   // Dust on the filter stack shades whatever light reaches the sensor.
   linear*=dustShadow(p,camera.x);
   // Aperture changes collected light; ISO amplifies the sampled sensor signal.
   // Their product exactly retains the previously accepted metered exposure.
   float vignette=max(0.,1.-mix(.20,.28,cameraOpening)*pow(length(p/vec2(aspect*.8,.9)),2.));
+#if __VERSION__ >= 300
+  linear*=vFrame.y*pow(vignette,2.2);
+  vec2 grainSeed=vFrame.zw;
+#else
   linear*=exp2(.5+exposureEV)*camera.y*pow(vignette,2.2);
   vec2 grainSeed=vec2(hash(vec2(grainFrame,19.3)),hash(vec2(71.7,grainFrame)))*256.;
+#endif
   const float grainSizeCss=1.;
   vec2 sensorPixel=floor(gl_FragCoord.xy/(max(pixelRatio,.001)*grainSizeCss))+grainSeed;
   linear=vec3(${sensor}(linear.r,camera.z,sensorPixel),
@@ -318,7 +448,7 @@ ${PRE_EXPOSURE?'  float sceneScale=exp2(-decodeCameraEV(texture2D(sceneState,vec
 
 /** Optical channel separation precedes sensor noise; page content never enters this pass. */
 export class CameraFinish {
-  static prepare(batch:ShaderProgramBatch,mode:NightMode){return {batch,mode,program:batch.add('Camera finish','attribute vec2 position;void main(){gl_Position=vec4(position,0.,1.);}',fragmentSourceFor(mode)),exposure:CameraExposure.prepare(batch,mode),defocus:CameraDefocus.prepare(batch,mode),glare:CameraGlare.prepare(batch,mode)};}
+  static prepare(batch:ShaderProgramBatch,mode:NightMode){return {batch,mode,program:batch.add('Camera finish',vertexSourceFor(mode),fragmentSourceFor(mode)),exposure:CameraExposure.prepare(batch,mode),defocus:CameraDefocus.prepare(batch,mode),glare:CameraGlare.prepare(batch,mode)};}
 
   get exposureTexture(){return this.exposure!.texture;}
   /** The exposure meter, for a hand-over between night modes. */
@@ -347,10 +477,10 @@ export class CameraFinish {
       this.program=prepared?prepared.batch.take(prepared.program):gl.createProgram();
       if(!this.program)throw new Error('Cannot allocate camera finish');
       if(!prepared){
-        for(const [type,source] of [[gl.VERTEX_SHADER,'attribute vec2 position;void main(){gl_Position=vec4(position,0.,1.);}'],[gl.FRAGMENT_SHADER,fragmentSourceFor(this.mode)]] as const){
+        for(const [type,source] of [[gl.VERTEX_SHADER,vertexSourceFor(this.mode)],[gl.FRAGMENT_SHADER,fragmentSourceFor(this.mode)]] as const){
           const shader=gl.createShader(type);
           if(!shader)throw new Error('Cannot allocate camera shader');
-          shaders.push(shader);gl.shaderSource(shader,source);gl.compileShader(shader);
+          shaders.push(shader);gl.shaderSource(shader,prepareShaderSource(gl,type,source));gl.compileShader(shader);
           if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader)??'Camera shader failed');
           gl.attachShader(this.program,shader);
         }

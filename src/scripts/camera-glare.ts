@@ -179,6 +179,7 @@ export class CameraGlare {
   private weights:number[]=[];
   private focal=NaN;
   private built=false;
+  private atlasReady=false;
   private uniforms:Record<string,WebGLUniformLocation|null>={};
   constructor(private gl:WebGLRenderingContext,private pixelType:number,prepared?:ReturnType<typeof CameraGlare.prepare>){
     try{
@@ -218,6 +219,7 @@ export class CameraGlare {
     if(width!==this.width||height!==this.height)this.allocate(width,height);
     const levels=this.images.length;
     this.built=false;
+    this.atlasReady=false;
     if(levels<2)return false;
     const subject=subjectLevel(height,levels);
     gl.useProgram(this.down);
@@ -240,11 +242,28 @@ export class CameraGlare {
       gl.drawArrays(gl.TRIANGLES,0,3);
       source=level.texture;sourceWidth=level.width;sourceHeight=level.height;
     }
+    this.built=true;
+    return true;
+  }
+  private copyAtlas(){
+    const gl=this.gl;
+    if(!this.built||this.images.length<2)return;
+    if(!this.atlas){
+      const [first,second]=this.images;
+      this.atlas=this.createLevel(first.width+second.width,first.height);
+      this.atlasRects=this.images.map((image,k)=>{
+        const y=k===0?0:this.images.slice(1,k).reduce((sum,previous)=>sum+previous.height,0);
+        return [k===0?0:first.width,y,image.width,image.height];
+      });
+      this.rects.fill(0);
+      this.atlasRects.forEach(([x,y,w,h],k)=>this.rects.set([x/this.atlas!.width,y/this.atlas!.height,w/this.atlas!.width,h/this.atlas!.height],k*4));
+    }
     gl.useProgram(this.copy);
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
     const copyPosition=gl.getAttribLocation(this.copy!,'position');
     gl.enableVertexAttribArray(copyPosition);gl.vertexAttribPointer(copyPosition,2,gl.FLOAT,false,0,0);
     gl.uniform1i(this.uniforms['copy.source'],4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER,this.atlas!.target);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,this.atlas.target);
     for(const [k,level] of this.images.entries()){
       const rect=this.atlasRects[k];
       gl.viewport(rect[0],rect[1],rect[2],rect[3]);
@@ -252,8 +271,7 @@ export class CameraGlare {
       gl.uniform4fv(this.uniforms['copy.rect'],rect);
       gl.drawArrays(gl.TRIANGLES,0,3);
     }
-    this.built=true;
-    return true;
+    this.atlasReady=true;
   }
   /** Accumulates the glare image from the levels of the last build. */
   scatter(focal=1.25){
@@ -278,52 +296,45 @@ export class CameraGlare {
     }
     return this.sums[0].texture;
   }
-  /** The levels of the last build, for reading the scene at any spread. */
+  /** The levels of the last build, for reading the scene at any spread.
+   * Lazily packed into the atlas on first request so frames without field
+   * reflections skip the atlas allocation and its per-level copy passes. */
   get field():GlareField|null{
+    if(!this.built||this.images.length<2)return null;
+    if(!this.atlasReady)this.copyAtlas();
     const atlas=this.atlas;
-    return atlas&&this.built?{texture:atlas.texture,rects:this.rects,levels:this.images.length,width:atlas.width,height:atlas.height}:null;
+    return atlas?{texture:atlas.texture,rects:this.rects,levels:this.images.length,width:atlas.width,height:atlas.height}:null;
   }
   get meter():MeterField|null{
-    const atlas=this.atlas;
-    if(!atlas||!this.built)return null;
-    const k=meterLevel(this.width,this.height,this.images.length)-1,level=this.images[k],r=this.rects;
-    return {texture:atlas.texture,rect:[r[k*4],r[k*4+1],r[k*4+2],r[k*4+3]],width:level.width,height:level.height,atlasWidth:atlas.width,atlasHeight:atlas.height};
+    if(!this.built||this.images.length<2)return null;
+    const k=meterLevel(this.width,this.height,this.images.length)-1,level=this.images[k];
+    return {texture:level.texture,rect:[0,0,1,1],width:level.width,height:level.height,atlasWidth:level.width,atlasHeight:level.height};
+  }
+  private createLevel(w:number,h:number):Level{
+    const gl=this.gl;
+    const texture=gl.createTexture(),target=gl.createFramebuffer();
+    if(!texture||!target)throw Error('Cannot allocate glare level');
+    gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,texture);
+    for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
+    for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.LINEAR);
+    textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,this.pixelType,null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,target);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete glare target');
+    return {texture,target,width:w,height:h};
   }
   private allocate(width:number,height:number){
-    const gl=this.gl;
     this.release();
     this.width=width;this.height=height;
     const levels=glareLevels(width,height);
     this.focal=NaN;
-    const level=(k:number,w=Math.max(1,width>>k),h=Math.max(1,height>>k)):Level=>{
-      const texture=gl.createTexture(),target=gl.createFramebuffer();
-      if(!texture||!target)throw Error('Cannot allocate glare level');
-      gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,texture);
-      for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
-      for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.LINEAR);
-      textureImage2D(gl,gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,this.pixelType,null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,target);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
-      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete glare target');
-      return {texture,target,width:w,height:h};
-    };
-    for(let k=1;k<=levels;k++)this.images.push(level(k));
+    for(let k=1;k<=levels;k++)this.images.push(this.createLevel(Math.max(1,width>>k),Math.max(1,height>>k)));
     // The coarsest sum is its weighted image, read directly by the next pass.
-    for(let k=1;k<levels;k++)this.sums.push(level(k));
-    if(levels<2)return;
-    // Level 1 on the left; levels 2 and up stacked in a column to its right.
-    const [first,second]=this.images;
-    this.atlas=level(0,first.width+second.width,first.height);
-    this.atlasRects=this.images.map((image,k)=>{
-      const y=k===0?0:this.images.slice(1,k).reduce((sum,previous)=>sum+previous.height,0);
-      return [k===0?0:first.width,y,image.width,image.height];
-    });
-    this.rects.fill(0);
-    this.atlasRects.forEach(([x,y,w,h],k)=>this.rects.set([x/this.atlas!.width,y/this.atlas!.height,w/this.atlas!.width,h/this.atlas!.height],k*4));
+    for(let k=1;k<levels;k++)this.sums.push(this.createLevel(Math.max(1,width>>k),Math.max(1,height>>k)));
   }
   private release(){
     for(const level of [...this.images,...this.sums,...(this.atlas?[this.atlas]:[])]){this.gl.deleteTexture(level.texture);this.gl.deleteFramebuffer(level.target);}
-    this.images=[];this.sums=[];this.atlas=null;this.atlasRects=[];this.width=0;this.height=0;this.built=false;
+    this.images=[];this.sums=[];this.atlas=null;this.atlasRects=[];this.width=0;this.height=0;this.built=false;this.atlasReady=false;
   }
   dispose(){
     this.release();

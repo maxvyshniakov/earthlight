@@ -403,10 +403,11 @@ const sceneMain=`void main() {
   color=pow(vec3(.0015,.002,.0035),vec3(2.2))*${nightScaleGlsl('sky',mode)}+galacticLight+catalogLight;
   for(int i=0;i<5;i++) {
     vec3 body=planets[i].xyz;
-    float brightness=pointBrightness(planets[i].w);
-    vec2 sourcePosition=screenPosition(body);
-    vec2 delta=(p-sourcePosition)*resolution.y/pixelRatio;
-    if(dot(body,cameraBasis[2])>0.)color+=lensPsf(delta,sourcePosition)*brightness;
+    if(dot(body,cameraBasis[2])>0.){
+      vec2 sourcePosition=screenPosition(body);
+      vec2 delta=(p-sourcePosition)*cssHeight;
+      if(dot(delta,delta)<320.*320.)color+=lensPsf(delta,sourcePosition)*pointBrightness(planets[i].w);
+    }
   }
   float moonDistance=length(earthRay-moon.xyz);
   float pixel=1./(resolution.y*FOCAL);

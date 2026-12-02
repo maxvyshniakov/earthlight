@@ -212,13 +212,13 @@ vec3 terrainNormal(vec3 point,float distance){
  vec3 e=normalize(vec3(-n.y,n.x,0.)),north=cross(n,e);
  vec2 ua=uv+vec2(du,0.),ub=uv-vec2(du,0.),uc=uv+vec2(0.,du*2.),ud=uv-vec2(0.,du*2.);
 #ifdef LEAN_SHADER_WORK
- vec3 a=terrainDataAtScale(ua,du),b=terrainDataAtScale(ub,du);
- vec3 c=terrainDataAtScale(uc,du),d=terrainDataAtScale(ud,du);
+ vec2 a=terrainDataAtScale(ua,du).rg,b=terrainDataAtScale(ub,du).rg;
+ vec2 c=terrainDataAtScale(uc,du).rg,d=terrainDataAtScale(ud,du).rg;
 #else
- vec3 a=terrainData(ua,lod+log2(terrainSamplingWidthAt(ua)/width)),b=terrainData(ub,lod+log2(terrainSamplingWidthAt(ub)/width));
- vec3 c=terrainData(uc,lod+log2(terrainSamplingWidthAt(uc)/width)),d=terrainData(ud,lod+log2(terrainSamplingWidthAt(ud)/width));
+ vec2 a=terrainData(ua,lod+log2(terrainSamplingWidthAt(ua)/width)).rg,b=terrainData(ub,lod+log2(terrainSamplingWidthAt(ub)/width)).rg;
+ vec2 c=terrainData(uc,lod+log2(terrainSamplingWidthAt(uc)/width)).rg,d=terrainData(ud,lod+log2(terrainSamplingWidthAt(ud)/width)).rg;
 #endif
- vec2 slopes=vec2(dot(a.rg-b.rg,vec2(65280.,255.)),dot(c.rg-d.rg,vec2(65280.,255.)))*8./6371000.;
+ vec2 slopes=vec2(dot(a-b,vec2(65280.,255.)),dot(c-d,vec2(65280.,255.)))*8./6371000.;
  slopes/=vec2(12.5663706*du*max(.02,length(n.xy)),12.5663706*du);
  return normalize(n-e*slopes.x-north*slopes.y);
 }
@@ -231,21 +231,21 @@ float terrainLightVisibility(vec3 point,vec3 lightDirection){
  float footprint=length(point-cameraPosition)/(resolution.y*FOCAL*max(.12,-dot(radial,normalize(point-cameraPosition))));
 #if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
  const float reach=40000./6371000.;
- float earlyCeiling=terrainTrackBound(radial,normalize(radial+lightDirection*reach),.0031+2.*max(footprint*.5,reach*.00465)+.0001);
- if(earlyCeiling==0.&&dot(radial,lightDirection)>=0.)return 1.;
+ // Single conservative regional ceiling covers both the flat-ocean early-out
+ // and the rising-ray exit once origin clears every height along the track.
+ float ceiling=terrainTrackBound(radial,normalize(radial+lightDirection*reach),.0031+2.*max(footprint*.5,reach*.00465)+.0001);
+ if(ceiling==0.&&dot(radial,lightDirection)>=0.)return 1.;
 #endif
  float width=terrainSamplingWidthAt(earthUV(radial));
  float texel=6.2831853/width;
  float bias=12./6371000.;
  vec3 origin=radial*(1.+terrainHeight(point,0.)+bias);
+#if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
+ float clearRadius=ceiling>=0.?1.+ceiling:2.;
+ if(dot(radial,lightDirection)>=0.&&length(origin)>clearRadius)return 1.;
+#endif
  float visibility=1.;
  float first=max(90./6371000.,min(500./6371000.,texel*.5));
-#if defined(TERRAIN_BOUND) && defined(TERRAIN_STREAM)
- // Once the rising ray clears every sample the regional bound allows, all
- // remaining clearances are positive and cannot lower the visibility.
- float ceiling=terrainTrackBound(radial,normalize(origin+lightDirection*reach),.0031+2.*max(footprint*.5,reach*.00465));
- float clearRadius=ceiling>=0.?1.+ceiling:2.;
-#endif
  for(int i=0;i<24;i++){
    float distance=first*pow(1.35,float(i));
    if(distance>40000./6371000.)break;

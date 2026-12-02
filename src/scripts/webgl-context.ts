@@ -60,7 +60,7 @@ function textureFormat(gl: WebGLRenderingContext, format: number) {
 
 function internalFormat(gl: WebGLRenderingContext, format: number, type: number) {
   if (!isWebGL2(gl)) return format;
-  if (format === gl.LUMINANCE || format === gl.RED) return gl.R8;
+  if (format === gl.LUMINANCE || format === gl.RED) return type === gl.HALF_FLOAT ? gl.R16F : type === gl.FLOAT ? gl.R32F : gl.R8;
   if (format === gl.RG) return type === gl.HALF_FLOAT ? gl.RG16F : type === gl.FLOAT ? gl.RG32F : gl.RG8;
   if (format === gl.RGBA) return type === gl.HALF_FLOAT ? gl.RGBA16F : type === gl.FLOAT ? gl.RGBA32F : gl.RGBA8;
   if (format === gl.RGB) return type === gl.HALF_FLOAT ? gl.RGB16F : type === gl.FLOAT ? gl.RGB32F : gl.RGB8;

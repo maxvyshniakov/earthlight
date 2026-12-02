@@ -139,8 +139,8 @@ vec3 smudgeVeilRGB(vec2 delta,vec2 sunAngle){
 // diameter z/N; its depth is (d·N/z)², capped, with a faint bright Fresnel rim.
 vec3 dustShadow(vec2 p,float fNumber){
   vec3 t=vec3(1.);
-  ${SENSOR_DUST.map(([x,y,z,d])=>`{float R=${f(z)}/(2.*fNumber),depth=min(.35,pow(${f(d)}*fNumber/${f(z)},2.));float q=length(p-vec2(${f(x)},${f(y)}))/R;
-   t*=vec3(1.-depth*(1.-smoothstep(.75,1.05,q)))+depth*.35*vec3(.9,1.,1.1)*exp(-pow((q-1.05)/.12,2.));}`).join('\n  ')}
+  ${SENSOR_DUST.map(([x,y,z,d])=>`{float R=${f(z)}/(2.*fNumber);vec2 dp=p-vec2(${f(x)},${f(y)});if(dot(dp,dp)<2.56*R*R){float depth=min(.35,pow(${f(d)}*fNumber/${f(z)},2.)),q=length(dp)/R;
+   t*=vec3(1.-depth*(1.-smoothstep(.75,1.05,q)))+depth*.35*vec3(.9,1.,1.1)*exp(-pow((q-1.05)/.12,2.));}}`).join('\n  ')}
   return t;
 }
 // Window dust lit from behind by the source at frame position sun (frame

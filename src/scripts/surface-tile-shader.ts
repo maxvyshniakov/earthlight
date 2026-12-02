@@ -71,8 +71,9 @@ ${layer==='day'||layer==='cloud'?`
 ${valueType} ${layer}Neighbor(vec2 key,vec2 local,float lod,float magnify,${valueType} fallback){
  if(key.y<0.||key.y>=${rows}.)return fallback;
  key=vec2(mod(key.x+${columns}.,${columns}.),clamp(key.y,0.,${rows-1}.));
- float slot=floor(texture2D(${layer}TileAtlas,(key+.5)/${layer}TileLayout.x).r*255.+.5);
- if(slot<.5||${layer}Fade(key)<=0.)return fallback;
+ float raw=floor(texture2D(${layer}TileAtlas,(key+.5)/${layer}TileLayout.x).r*255.+.5);
+ float slot=raw>=127.5?raw-128.:raw;
+ if(slot<.5||(raw<127.5&&${layer}Fade(key)<=0.))return fallback;
  return ${layer}Sample(local,slot,lod,magnify);
 }
 `:''}
@@ -100,18 +101,22 @@ ${valueType} detailed${layer==='night'?'Night':layer==='day'?'Day':layer==='gala
   if(${layer}TileLayout.x<1. || footprint>=${layer==='cloud'||layer==='galaxy'?'4.':'32.'})return fallback;
   vec2 grid=vec2(fract(uv.x),clamp(1.-uv.y,0.,.999999))*vec2(${columns}.,${rows}.);
   vec2 key=floor(grid);
-  float slot=floor(texture2D(${layer}TileAtlas,(key+.5)/${layer}TileLayout.x).r*255.+.5);
+  float raw=floor(texture2D(${layer}TileAtlas,(key+.5)/${layer}TileLayout.x).r*255.+.5);
+  float slot=raw>=127.5?raw-128.:raw;
   if(slot<.5)return fallback;
-  float fade=${layer}Fade(key);
   vec2 local=fract(grid);
-  // Each shared edge uses the same pair of fades on both sides. A single
-  // minimum over all neighbours creates seams when an unrelated edge is empty.
-  vec2 edge=smoothstep(vec2(0.),vec2(.03),min(local,1.-local));
-  vec2 stepTo=vec2(local.x<.5?-1.:1.,local.y<.5?-1.:1.);
-  if(edge.x<1.)fade*=mix(${layer}Fade(key+vec2(stepTo.x,0.)),1.,edge.x);
-  if(edge.y<1.)fade*=mix(${layer}Fade(key+vec2(0.,stepTo.y)),1.,edge.y);
-  // At corners all four tiles must agree, including the diagonal neighbour.
-  if(edge.x<1.&&edge.y<1.)fade*=mix(${layer}Fade(key+stepTo),1.,max(edge.x,edge.y));
+  float fade=1.;
+  if(raw<127.5){
+    fade=${layer}Fade(key);
+    // Each shared edge uses the same pair of fades on both sides. A single
+    // minimum over all neighbours creates seams when an unrelated edge is empty.
+    vec2 edge=smoothstep(vec2(0.),vec2(.03),min(local,1.-local));
+    vec2 stepTo=vec2(local.x<.5?-1.:1.,local.y<.5?-1.:1.);
+    if(edge.x<1.)fade*=mix(${layer}Fade(key+vec2(stepTo.x,0.)),1.,edge.x);
+    if(edge.y<1.)fade*=mix(${layer}Fade(key+vec2(0.,stepTo.y)),1.,edge.y);
+    // At corners all four tiles must agree, including the diagonal neighbour.
+    if(edge.x<1.&&edge.y<1.)fade*=mix(${layer}Fade(key+stepTo),1.,max(edge.x,edge.y));
+  }
   float lod=clamp(log2(max(1.,footprint*${layer==='cloud'||layer==='galaxy'||layer==='terrain'?'1.':'.5'})),0.,4.);
   // At four source texels the cloud overview resolves this footprint already.
   // Mip gutters contain actual neighboring geography, including across the
@@ -126,6 +131,7 @@ ${valueType} detailed${layer==='night'?'Night':layer==='day'?'Day':layer==='gala
   float band=(16.-.5*exp2(ceil(lod)))/${interior}.;
   vec2 blend=.5*(1.-smoothstep(vec2(0.),vec2(band),min(local,1.-local)));
   if(blend.x>0.||blend.y>0.){
+    vec2 stepTo=vec2(local.x<.5?-1.:1.,local.y<.5?-1.:1.);
     ${valueType} horizontal=light,vertical=light,diagonal=light;
     if(blend.x>0.)horizontal=${layer}Neighbor(key+vec2(stepTo.x,0.),local-vec2(stepTo.x,0.),lod,magnify,light);
     if(blend.y>0.)vertical=${layer}Neighbor(key+vec2(0.,stepTo.y),local-vec2(0.,stepTo.y),lod,magnify,light);

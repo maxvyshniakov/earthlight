@@ -68,9 +68,13 @@ vec3 terrainStreamSampleAt(vec4 entry,vec2 uv,float footprint,vec3 fallback,bool
  vec4 edge=vec4(local.x,1.-local.x,local.y,1.-local.y);
  vec4 fades=mix(neighbors,vec4(1.),smoothstep(vec4(0.),vec4(fine?.15:.03),edge));
  float fade=entry.g*fades.x*fades.y*fades.z*fades.w;
+ float weight=fade*(1.-smoothstep(20.,32.,footprint));
+ if(weight<=0.)return fallback;
  float lod=clamp(log2(max(1.,footprint)),0.,4.);
- vec3 height=mix(terrainStreamLevel(local,slot,floor(lod),fine),terrainStreamLevel(local,slot,min(4.,floor(lod)+1.),fine),fract(lod));
- return mix(fallback,height,fade*(1.-smoothstep(20.,32.,footprint)));
+ float lo=floor(lod),f=fract(lod);
+ vec3 height=terrainStreamLevel(local,slot,lo,fine);
+ if(f>0.)height=mix(height,terrainStreamLevel(local,slot,min(4.,lo+1.),fine),f);
+ return weight>=1.?height:mix(fallback,height,weight);
 }
 vec3 terrainStreamSample(vec2 uv,float footprint,vec3 fallback,bool fine){
  return terrainStreamSampleAt(terrainEntry(uv,fine),uv,footprint,fallback,fine);

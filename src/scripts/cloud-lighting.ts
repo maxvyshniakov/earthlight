@@ -33,16 +33,24 @@ vec2 cloudLightingUV(vec3 point){
  float delta=mod(longitude-cloudLightingPatch.x+3.141592654,6.283185307)-3.141592654;
  return vec2(delta,asin(clamp(n.z,-1.,1.))-cloudLightingPatch.y)/cloudLightingPatch.zw+.5;
 }
-float cloudLightingSlice(vec2 uv,float index){
- float tileIndex=floor(index/4.);
- vec2 tile=vec2(mod(tileIndex,4.),floor(tileIndex/4.));
- vec4 field=texture2D(cloudLightingAtlas,(tile*512.+vec2(1.5)+clamp(uv,0.,1.)*509.)/vec2(2048.,1024.));
- float channel=mod(index,4.);
- return channel<.5?field.r:channel<1.5?field.g:channel<2.5?field.b:field.a;
-}
 float cachedCloudLighting(vec3 point,vec2 uv){
  float layer=clamp(((length(point)-1.)*6371.-.6)/11.4*31.,0.,31.);
- return mix(cloudLightingSlice(uv,floor(layer)),cloudLightingSlice(uv,min(31.,floor(layer)+1.)),fract(layer));
+ float lo=floor(layer),f=fract(layer);
+ float tileIndex=floor(lo*.25);
+ vec2 tile=vec2(mod(tileIndex,4.),floor(tileIndex*.25));
+ vec2 inner=vec2(1.5)+clamp(uv,0.,1.)*509.;
+ vec4 field=texture2D(cloudLightingAtlas,(tile*512.+inner)/vec2(2048.,1024.));
+ float ch=mod(lo,4.);
+ float a=ch<.5?field.r:ch<1.5?field.g:ch<2.5?field.b:field.a;
+ if(f<=0.)return a;
+ float b;
+ if(ch<2.5)b=ch<.5?field.g:ch<1.5?field.b:field.a;
+ else{
+  float hiTile=min(7.,tileIndex+1.);
+  vec2 tile2=vec2(mod(hiTile,4.),floor(hiTile*.25));
+  b=texture2D(cloudLightingAtlas,(tile2*512.+inner)/vec2(2048.,1024.)).r;
+ }
+ return mix(a,b,f);
 }
 `;
 

@@ -29,6 +29,7 @@ export class SurfaceTiles {
   private get pending(){return this.jobs.pending;}
   private abort=new AbortController();
   private pages=new Uint8Array(TILE_COLUMNS*TILE_ROWS*2);
+  private uploadPages=new Uint8Array(TILE_COLUMNS*TILE_ROWS*2);
   private colorPages=new Uint8Array(TILE_COLUMNS*TILE_ROWS*8);
   private disposed=false;
   private timer=0;
@@ -61,7 +62,7 @@ export class SurfaceTiles {
     this.work=work;
     this.gl=gl;this.notify=notify;this.layer=layer;this.dimensions=dimensions(layer);this.prepacked=layer==='terrain'||layer==='galaxy';this.unit=layer==='terrain'?15:layer==='galaxy'?14:layer==='night'?7:layer==='day'?6:9;this.format=layer==='day'||layer==='galaxy'||layer==='terrain'?gl.RGBA:gl.LUMINANCE;
     const {columns,rows,cell}=this.dimensions;
-    this.pages=new Uint8Array(columns*rows*2);this.colorPages=new Uint8Array(columns*rows*8);
+    this.pages=new Uint8Array(columns*rows*2);this.uploadPages=new Uint8Array(columns*rows*2);this.colorPages=new Uint8Array(columns*rows*8);
     this.columns=Math.min((layer==='galaxy'||layer==='terrain')?(mobile?4:6):mobile&&layer!=='night'?6:8,Math.floor(gl.getParameter(gl.MAX_TEXTURE_SIZE)/cell));
     this.edge=this.columns*cell;this.capacity=Math.floor((this.columns*this.columns-1)/2);
     this.atlas=new AtlasResidency(1,this.columns*this.columns);
@@ -154,8 +155,25 @@ export class SurfaceTiles {
     const gl=this.gl;
     if(this.tableDirty){
       gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      const table=this.format===gl.RGBA?this.colorPages:this.pages;
-      if(this.format===gl.RGBA)for(let i=0;i<this.pages.length;i++)table[i*4]=this.pages[i];
+      // Bit 7 (128) marks a resident tile whose fade and all 8 neighbor fades
+      // are 255, letting the shader skip 1-4 fade lookups and edge checks.
+      // Slots stay below 64 (max 8x8 atlas), so bit 7 never collides.
+      this.uploadPages.set(this.pages);
+      for(let y=0;y<rows;y++)for(let x=0;x<columns;x++){
+        const id=y*columns+x,slot=this.pages[id];
+        if(!slot||this.pages[id+count]!==255)continue;
+        let settled=true;
+        for(let dy=-1;dy<=1&&settled;dy++){
+          const ny=y+dy<0?0:y+dy>=rows?rows-1:y+dy;
+          for(let dx=-1;dx<=1;dx++){
+            const nx=(x+dx+columns)%columns;
+            if(this.pages[ny*columns+nx+count]!==255){settled=false;break;}
+          }
+        }
+        if(settled)this.uploadPages[id]=slot|128;
+      }
+      const table=this.format===gl.RGBA?this.colorPages:this.uploadPages;
+      if(this.format===gl.RGBA)for(let i=0;i<this.uploadPages.length;i++)table[i*4]=this.uploadPages[i];
       if(this.pyramid)for(let i=0;i<count;i++)table[i*4+1]=this.pyramid.directory[i];
       textureSubImage2D(gl,gl.TEXTURE_2D,0,0,0,columns,rows*2,this.format,gl.UNSIGNED_BYTE,table);
       if(this.pyramid)textureSubImage2D(gl,gl.TEXTURE_2D,0,PYRAMID_TABLE.x,PYRAMID_TABLE.y,PYRAMID_TABLE.width,PYRAMID_TABLE.height,gl.RGBA,gl.UNSIGNED_BYTE,this.pyramid.table);
