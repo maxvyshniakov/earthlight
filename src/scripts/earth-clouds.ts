@@ -48,7 +48,7 @@ export const cloudCoverageShader=cloudMapShader+`float cloudCoverageAt(vec2 uv,f
   // paired geography only inside these seam bands, of constant ground width;
   // all density, shadow and lens-transmission paths share the correction.
   float seam=mod(uv.x+.25,.5)-.25;
-  float band=.012/max(.25,cos((uv.y-.5)*3.141592654));
+  float band=.012/max(.25,latitudeScale);
   float repair=1.-smoothstep(0.,band,abs(seam));
   if(repair>0.){
     float paired=cloudMapSample(vec2(fract(uv.x-2.*seam),uv.y),lod,texels,detailed);
@@ -79,12 +79,15 @@ export const photographicCloudDensityShader=`float cloudBaseDensity(vec3 point,f
 #endif
 #if defined(LEAN_SHADER_WORK) && !defined(MODIS_PATCH)
   // One projection serves both the detailed and neighbourhood samples.
+  // Check the coverage-independent vertical envelope from the cheap coarse
+  // neighbourhood before fetching detailed cloud tiles.
   vec3 cloudNormal=normalize(cloudCoordinates(point));
   vec2 cloudUV=earthUV(cloudNormal);
   float latitudeScale=max(.15,length(cloudNormal.xy));
+  float neighborhood=cloudCoverageAt(cloudUV,latitudeScale,max(footprint,.0025),false);
+  if(height<=.8+.3*neighborhood||height>=3.775+5.5*smoothstep(.15,.95,neighborhood))return 0.;
   float coverage=cloudCoverageAt(cloudUV,latitudeScale,footprint,detailed);
   if(coverage<.001)return 0.;
-  float neighborhood=cloudCoverageAt(cloudUV,latitudeScale,max(footprint,.0025),false);
 #else
   float coverage=cloudCoverage(point,footprint,detailed);
   if(coverage<.001)return 0.;
@@ -106,12 +109,14 @@ float cloudColumnDensity(vec3 point,float height,float coverage,float neighborho
 #endif
   float relief=0.;
 #ifndef TEXTURE_SHAPED_CLOUDS
-  vec3 material=cloudCoordinates(point),horizontal=normalize(material);
-  vec3 cellPoint=vec3(dot(horizontal,vec3(.36,.48,-.8)),
-    dot(horizontal,vec3(-.8,.6,0.)),dot(horizontal,vec3(.48,.64,.6)));
-  float coarse=filteredCloudNoise(cellPoint,1200.,footprint);
-  float fine=filteredCloudNoise(material*vec3(.45,1.,.8),3600.,footprint);
-  relief=(.75*coarse+.25*fine-.5)*mix(.65,.12,connected);
+  if(footprint*1200.<1.){
+    vec3 material=cloudCoordinates(point),horizontal=normalize(material);
+    vec3 cellPoint=vec3(dot(horizontal,vec3(.36,.48,-.8)),
+      dot(horizontal,vec3(-.8,.6,0.)),dot(horizontal,vec3(.48,.64,.6)));
+    float coarse=filteredCloudNoise(cellPoint,1200.,footprint);
+    float fine=filteredCloudNoise(material*vec3(.45,1.,.8),3600.,footprint);
+    relief=(.75*coarse+.25*fine-.5)*mix(.65,.12,connected);
+  }
 #endif
   // A continuous illustrative envelope, not a cloud-height retrieval. Broad
   // photographic structure controls its rise; local coverage retains edges.
@@ -160,9 +165,13 @@ float cloudBaseDensity(vec3 point,float footprint,bool detailed,vec4 ellipse){
   float coverage=0.;
 #if defined(LEAN_SHADER_WORK) && !defined(MODIS_PATCH)
   // One projection serves the neighbourhood and a single detailed tap.
+  // Reject samples outside the coverage-independent vertical envelope before
+  // touching detailed cloud tiles or the oblique two-tap loop.
   vec3 cloudNormal=normalize(cloudCoordinates(point));
   vec2 cloudUV=earthUV(cloudNormal);
   float latitudeScale=max(.15,length(cloudNormal.xy));
+  float neighborhood=cloudCoverageAt(cloudUV,latitudeScale,max(major,.0025),false);
+  if(height<=.8+.3*neighborhood||height>=3.775+5.5*smoothstep(.15,.95,neighborhood))return 0.;
   // A loop around this texture-heavy call cost 5% even for one tap.
   if(!stretched)coverage=cloudCoverageAt(cloudUV,latitudeScale,footprint,detailed);
   else for(int i=0;i<2;i++){
@@ -170,7 +179,6 @@ float cloudBaseDensity(vec3 point,float footprint,bool detailed,vec4 ellipse){
     coverage+=.5*cloudCoverageAt(earthUV(n),max(.15,length(n.xy)),major*.5,detailed);
   }
   if(coverage<.001)return 0.;
-  float neighborhood=cloudCoverageAt(cloudUV,latitudeScale,max(major,.0025),false);
 #else
   if(!stretched)coverage=cloudCoverage(point,footprint,detailed);
   else for(int i=0;i<2;i++)coverage+=.5*cloudCoverage(point+quarter*(float(i)*2.-1.),major*.5,detailed);

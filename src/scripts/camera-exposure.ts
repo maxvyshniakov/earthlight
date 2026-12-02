@@ -1,4 +1,5 @@
 import type {ShaderProgramBatch} from './shader-programs';
+import {isWebGL2,prepareShaderSource} from './webgl-context.ts';
 import { sceneColorShader } from './scene-color';
 
 import { AUTO_EXPOSURE_MIN_EV, EXPOSURE_MIN_EV, EXPOSURE_MAX_EV, exposureMaxEV, cameraModelShaderFor } from './camera-model';
@@ -66,38 +67,46 @@ ${PRE_EXPOSURE?`  float preExposure=exp2(decodeCameraEV(texture2D(previous,vec2(
   // measured luminance within each stop rather than rounding to bin centres.
   float mass[24];float logs[24];
   for(int bin=0;bin<24;bin++){mass[bin]=0.;logs[bin]=0.;}
-  for(int y=0;y<${METER_MAX_SIDE};y++)for(int x=0;x<${METER_MAX_SIDE};x++){
-    if(float(x)>=grid.x||float(y)>=grid.y)continue;
-    vec2 uv=(vec2(float(x),float(y))+.5)/grid;
-    count+=1.;
-    vec3 c;float peak,lit;
-    if(useField>.5){
-      // One area-averaged pyramid texel per tap: every pixel counts, wherever
-      // a subject falls. Alpha is the share of the cell in subjects, which
-      // hold nearly all of its light on a dark sky.
-      vec4 cell=texture2D(meterField,meterRect.xy+uv*meterRect.zw);
-      c=cell.rgb${sceneRadiance};lit=cell.a;peak=max(c.r,max(c.g,c.b))/max(lit,.05);
-    }else{
-      vec4 pixel=texture2D(scene,uv);
-      c=sceneLinear>.5?pixel.rgb:unpackSceneRadiance(pixel);
-${PRE_EXPOSURE?'      c/=preExposure;\n':''}      peak=max(c.r,max(c.g,c.b));lit=smoothstep(${METER_LIT[0]}*subject,${METER_LIT[1].toFixed(2)}*subject,peak);
+  for(int y=0;y<${METER_MAX_SIDE};y++){
+    if(float(y)>=grid.y)break;
+    for(int x=0;x<${METER_MAX_SIDE};x++){
+      if(float(x)>=grid.x)break;
+      vec2 uv=(vec2(float(x),float(y))+.5)/grid;
+      count+=1.;
+      vec3 c;float peak,lit;
+      if(useField>.5){
+        // One area-averaged pyramid texel per tap: every pixel counts, wherever
+        // a subject falls. Alpha is the share of the cell in subjects, which
+        // hold nearly all of its light on a dark sky.
+        vec4 cell=texture2D(meterField,meterRect.xy+uv*meterRect.zw);
+        c=cell.rgb${sceneRadiance};lit=cell.a;peak=max(c.r,max(c.g,c.b))/max(lit,.05);
+      }else{
+        vec4 pixel=texture2D(scene,uv);
+        c=sceneLinear>.5?pixel.rgb:unpackSceneRadiance(pixel);
+${PRE_EXPOSURE?'        c/=preExposure;\n':''}        peak=max(c.r,max(c.g,c.b));lit=smoothstep(${METER_LIT[0]}*subject,${METER_LIT[1].toFixed(2)}*subject,peak);
+      }
+      float w=1.+exp(-dot(uv-.5,uv-.5)*8.);
+      float luminance=dot(c,weights);
+      float logL=clamp(log2(max(luminance,exp2(${METER_LOG_FLOOR.toFixed(1)}))),${METER_LOG_FLOOR.toFixed(1)},7.999);
+      float bucket=floor((logL-(${METER_LOG_FLOOR.toFixed(1)}))/${METER_BIN_STOPS.toFixed(1)});
+      #if __VERSION__ >= 300
+      int binIndex=clamp(int(bucket),0,23);
+      mass[binIndex]+=w;logs[binIndex]+=w*logL;
+      #else
+      for(int bin=0;bin<24;bin++){
+        float included=1.-step(.5,abs(float(bin)-bucket));
+        mass[bin]+=w*included;logs[bin]+=w*included*logL;
+      }
+      #endif
+      total+=w;
+      // Highlight-weighted metering uses pixel energy, never object identity.
+      // Sparse points may clip; extended bright regions retain their colour.
+      float boundedPeak=min(peak,2.);
+      // A cell's subject radiance is light over share; trust cells mostly
+      // inside a subject more than its edges, where both are small.
+      float trust=useField>.5?lit*lit:lit;
+      emission+=boundedPeak*boundedPeak*trust;emissionWeight+=boundedPeak*trust;coverage+=lit;
     }
-    float w=1.+exp(-dot(uv-.5,uv-.5)*8.);
-    float luminance=dot(c,weights);
-    float logL=clamp(log2(max(luminance,exp2(${METER_LOG_FLOOR.toFixed(1)}))),${METER_LOG_FLOOR.toFixed(1)},7.999);
-    float bucket=floor((logL-(${METER_LOG_FLOOR.toFixed(1)}))/${METER_BIN_STOPS.toFixed(1)});
-    for(int bin=0;bin<24;bin++){
-      float included=1.-step(.5,abs(float(bin)-bucket));
-      mass[bin]+=w*included;logs[bin]+=w*included*logL;
-    }
-    total+=w;
-    // Highlight-weighted metering uses pixel energy, never object identity.
-    // Sparse points may clip; extended bright regions retain their colour.
-    float boundedPeak=min(peak,2.);
-    // A cell's subject radiance is light over share; trust cells mostly
-    // inside a subject more than its edges, where both are small.
-    float trust=useField>.5?lit*lit:lit;
-    emission+=boundedPeak*boundedPeak*trust;emissionWeight+=boundedPeak*trust;coverage+=lit;
   }
   // Account for the finite solar disk even when it falls between meter taps.
   // The meter contribution is independent of the artistic reflection slider.
@@ -159,15 +168,19 @@ ${PRE_EXPOSURE?`  // Video AE at night holds within a dead band: it starts only 
   // the state. Frames below EV ${METER_SUBJECT_EV} adapt as before.
   float moving=step(frame.a>.5?.1:.3,abs(target-old));
   if(initialized>.5&&moving<.5&&subject<1.)ev=old;
-`:'  float moving=0.;\n'}  // The second draw stores the frame EV, the frame's share in subjects and,
-  // in physical night, whether the exposure is moving.
-  if(frameOutput>.5){
-    float frameCode=floor(clamp((frameEV-(${EXPOSURE_MIN_EV.toFixed(1)}))/${(FRAME_EV_MAX-EXPOSURE_MIN_EV).toFixed(1)},0.,1.)*65535.+.5);
-    gl_FragColor=vec4(floor(frameCode/256.)/255.,mod(frameCode,256.)/255.,sqrt(coverage/count),moving);return;
-  }
+`:'  float moving=0.;\n'}  // Exposure state (attachment 0) and frame EV state (attachment 1). WebGL2
+  // writes both in one draw; WebGL1 selects via frameOutput across two draws.
+  float frameCode=floor(clamp((frameEV-(${EXPOSURE_MIN_EV.toFixed(1)}))/${(FRAME_EV_MAX-EXPOSURE_MIN_EV).toFixed(1)},0.,1.)*65535.+.5);
+  vec4 frameStateOut=vec4(floor(frameCode/256.)/255.,mod(frameCode,256.)/255.,sqrt(coverage/count),moving);
   if(automatic<.5)ev=clamp(manualEV,${EXPOSURE_MIN_EV.toFixed(1)},${ceiling});
   float encodedEV=floor(clamp((ev-(${EXPOSURE_MIN_EV.toFixed(1)}))/${(EXPOSURE_MAX_EV-EXPOSURE_MIN_EV).toFixed(1)},0.,1.)*65535.+.5);
-  gl_FragColor=vec4(floor(encodedEV/256.)/255.,mod(encodedEV,256.)/255.,(target-(${EXPOSURE_MIN_EV.toFixed(1)}))/${(EXPOSURE_MAX_EV-EXPOSURE_MIN_EV).toFixed(1)},age/.25);
+  vec4 exposureOut=vec4(floor(encodedEV/256.)/255.,mod(encodedEV,256.)/255.,(target-(${EXPOSURE_MIN_EV.toFixed(1)}))/${(EXPOSURE_MAX_EV-EXPOSURE_MIN_EV).toFixed(1)},age/.25);
+  #if __VERSION__ >= 300
+  gl_FragData[0]=exposureOut;
+  gl_FragData[1]=frameStateOut;
+  #else
+  gl_FragColor=frameOutput>.5?frameStateOut:exposureOut;
+  #endif
 }`;
 });
 
@@ -200,6 +213,7 @@ export class CameraExposure {
   private program:WebGLProgram;
   private buffer:WebGLBuffer;
   private targets:{texture:WebGLTexture;framebuffer:WebGLFramebuffer}[]=[];
+  private mrtTargets:WebGLFramebuffer[]=[];
   private uniforms:Record<string,WebGLUniformLocation|null>={};
   private position=0;
   private index=0;
@@ -218,7 +232,7 @@ export class CameraExposure {
       if(!prepared){
         for(const [type,source] of [[gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'],[gl.FRAGMENT_SHADER,fragment]] as const){
           const shader=gl.createShader(type);if(!shader)throw Error('Cannot allocate exposure shader');
-          shaders.push(shader);gl.shaderSource(shader,source);gl.compileShader(shader);
+          shaders.push(shader);gl.shaderSource(shader,prepareShaderSource(gl,type,source));gl.compileShader(shader);
           if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader)??'Exposure shader failed');
           gl.attachShader(program,shader);
         }
@@ -237,6 +251,16 @@ export class CameraExposure {
         for(const filter of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,filter,gl.NEAREST);
         gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
         if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete exposure target');
+      }
+      if(isWebGL2(gl)){
+        for(let e=0;e<2;e++)for(let f=0;f<2;f++){
+          const framebuffer=gl.createFramebuffer();if(!framebuffer)throw Error('Cannot allocate exposure MRT');
+          this.mrtTargets.push(framebuffer);gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.targets[e].texture,0);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,this.targets[2+f].texture,0);
+          gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
+          if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete exposure MRT target');
+        }
       }
     }catch(error){this.dispose();throw error;}
     finally{shaders.forEach(shader=>gl.deleteShader(shader));gl.bindFramebuffer(gl.FRAMEBUFFER,null);}
@@ -267,10 +291,16 @@ export class CameraExposure {
     gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.enableVertexAttribArray(this.position);gl.vertexAttribPointer(this.position,2,gl.FLOAT,false,0,0);
     const dither=gl.isEnabled(gl.DITHER);gl.disable(gl.DITHER);
     gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,this.frameTexture);gl.uniform1i(this.uniforms.frameState,5);gl.uniform1f(this.uniforms.frameOutput,0);
-    gl.drawArrays(gl.TRIANGLES,0,3);
-    // The same inputs again, for the frame EV.
-    gl.bindFramebuffer(gl.FRAMEBUFFER,this.targets[3-this.frameIndex].framebuffer);gl.uniform1f(this.uniforms.frameOutput,1);
-    gl.drawArrays(gl.TRIANGLES,0,3);this.frameIndex=1-this.frameIndex;
+    if(this.mrtTargets.length){
+      const nextFrame=1-this.frameIndex;
+      gl.bindFramebuffer(gl.FRAMEBUFFER,this.mrtTargets[next*2+nextFrame]);
+      gl.drawArrays(gl.TRIANGLES,0,3);this.frameIndex=nextFrame;
+    }else{
+      gl.drawArrays(gl.TRIANGLES,0,3);
+      // The same inputs again, for the frame EV.
+      gl.bindFramebuffer(gl.FRAMEBUFFER,this.targets[3-this.frameIndex].framebuffer);gl.uniform1f(this.uniforms.frameOutput,1);
+      gl.drawArrays(gl.TRIANGLES,0,3);this.frameIndex=1-this.frameIndex;
+    }
     // Leave the state bound, as before the frame EV had a draw of its own.
     gl.bindFramebuffer(gl.FRAMEBUFFER,this.targets[next].framebuffer);
     if(dither)gl.enable(gl.DITHER);
@@ -329,6 +359,7 @@ export class CameraExposure {
   dispose(){
     const gl=this.gl;gl.deleteProgram(this.program);gl.deleteBuffer(this.buffer);
     for(const target of this.targets){gl.deleteTexture(target.texture);gl.deleteFramebuffer(target.framebuffer);}
-    this.targets=[];
+    for(const framebuffer of this.mrtTargets)gl.deleteFramebuffer(framebuffer);
+    this.targets=[];this.mrtTargets=[];
   }
 }
