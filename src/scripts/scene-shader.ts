@@ -473,7 +473,7 @@ ${solarImageShader()}#endif
 #else
     float lamp=detailedNight(mapUV,footprint,cityEmission(mapUV));
 #endif
-    float groundShadow=direct>0.?cloudShadowAlong(surfacePoint+sunDirection*.00003,sunDirection)*terrainSunVisibility(surfacePoint):1.;
+    float groundShadow=direct>0.?cloudGroundShadow(surfacePoint+sunDirection*.00003)*terrainSunVisibility(surfacePoint):1.;
     vec3 surfaceSunTransmission=sunlightTransmission(surfacePoint,sunDirection);
     vec3 incidentSun=surfaceSunTransmission*vec3(1.,.97,.92);
     // Direct sunlight loses blue to the air. Return the downward portion as

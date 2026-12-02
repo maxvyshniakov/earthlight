@@ -45,14 +45,23 @@ float cachedCloudLighting(vec3 point,vec2 uv){
 }
 `;
 
-/** Cached direct-sun transmission; density, ground shadows and source
- * attenuation retain their integrators and footprint filtering. */
+/** Cached direct-sun transmission for clouds and ground shadows inside the
+ * settled orbital patch; density and source attenuation retain their
+ * integrators and footprint filtering. */
 export const cloudLightingShader={declarations:helper,shadowPrelude:`
  vec2 uv=cloudLightingUV(point);
  float edge=min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y));
  float weight=cloudLightingReady*smoothstep(.005,.04,edge);
  if(weight>=.999)return cachedCloudLighting(point,uv);
- if(weight>0.)return mix(cloudLightTransmission(point,sunDirection,6.),cachedCloudLighting(point,uv),weight);
+ float traced=cloudLightTransmission(point,sunDirection,6.);
+ return weight>0.?mix(traced,cachedCloudLighting(point,uv),weight):traced;
+ `,groundShadowPrelude:`
+ vec2 uv=cloudLightingUV(point);
+ float edge=min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y));
+ float weight=cloudLightingReady*smoothstep(.005,.04,edge);
+ if(weight>=.999)return cachedCloudLighting(point,uv);
+ float traced=cloudShadowAlong(point,sunDirection);
+ return weight>0.?mix(traced,cachedCloudLighting(point,uv),weight):traced;
  `};
 
 const bakeSourceFor=perNightMode(mode=>{const {scenePrelude}=sceneShadersFor(mode);return scenePrelude+`
@@ -200,12 +209,12 @@ export class CloudLightingAtlas {
     state.cloudLightingPatch=JSON.stringify(this.schedule.current?.patch??[]);
     state.cloudLightingBake=this.mode;state.cloudLightingRows=String(rows);state.cloudLightingDraws=String(this.bakeDraws);
   }
-  bind(program:WebGLProgram){
+  bind(program:WebGLProgram,unit=15){
     const gl=this.gl;
     let uniforms=this.bindings.get(program);
     if(!uniforms){uniforms={};for(const name of ['cloudLightingAtlas','cloudLightingReady','cloudLightingPatch'])uniforms[name]=gl.getUniformLocation(program,name);this.bindings.set(program,uniforms);}
-    gl.activeTexture(gl.TEXTURE15);gl.bindTexture(gl.TEXTURE_2D,this.textures[this.active]);
-    gl.uniform1i(uniforms.cloudLightingAtlas,15);gl.uniform1f(uniforms.cloudLightingReady,this.ready?1:0);
+    gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[this.active]);
+    gl.uniform1i(uniforms.cloudLightingAtlas,unit);gl.uniform1f(uniforms.cloudLightingReady,this.ready?1:0);
     if(this.schedule.current)gl.uniform4fv(uniforms.cloudLightingPatch,this.schedule.current.patch);
   }
   private releaseTextures(){for(const texture of this.textures)this.gl.deleteTexture(texture);this.textures=[];if(this.framebuffer)this.gl.deleteFramebuffer(this.framebuffer);this.framebuffer=null;}

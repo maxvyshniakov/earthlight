@@ -344,14 +344,17 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       const {scenePrelude,fragmentSource,sourceTransmissionFragment,volumeFragment,halfCloudFragment,halfCloudVolumeFragment,buildVolumeFragment}=sceneShadersFor(mode);
       const {temporalCloudMain,temporalResolveFragment,temporalCompositeShader}=temporalShadersFor(mode);
       const headers=sceneShaderHeaders(options,renderPlan,{explicitLod:shaderLod(gl),derivatives:shaderDerivatives(gl)});
-      const scene=batch.add('Scene',vertexSource,headers.scene+(oceanMode?buildSceneShaders(mode,{terrain:buildTerrainShader(oceanFieldShader)}).fragmentSource:fragmentSource));
+      const litScene=textureLighting?buildSceneShaders(mode,{clouds:buildCloudShader(mode,{lighting:cloudLightingShader})}):null;
+      const sceneSource=separateVolume&&litScene
+        ?(oceanMode?buildSceneShaders(mode,{terrain:buildTerrainShader(oceanFieldShader),clouds:buildCloudShader(mode,{lighting:cloudLightingShader})}).fragmentSource:litScene.fragmentSource)
+        :(oceanMode?buildSceneShaders(mode,{terrain:buildTerrainShader(oceanFieldShader)}).fragmentSource:fragmentSource);
+      const scene=batch.add('Scene',vertexSource,headers.scene+sceneSource);
       const attenuation=supportsSourceAttenuation?batch.add('Source transmission',vertexSource,headers.attenuation+sourceTransmissionFragment):null;
       const bake=lighting?CloudLightingAtlas.prepare(batch,headers.attenuation,mode):null;
       const volumes=new Map<string,WebGLProgram>();
       const volumePasses=cloudBuffer?['cloud','volume','fallback']:temporal?['temporalCloud','volume']:['volume'];
       const temporalComposite=buildVolumeFragment({declarations:temporalCompositeShader,
         expression:'temporalClouds(uv,earthRay,groundDistance,color,atmosphereDistance)'});
-      const litScene=textureLighting?buildSceneShaders(mode,{clouds:buildCloudShader(mode,{lighting:cloudLightingShader})}):null;
       const temporalCloudSource=(litScene?.scenePrelude??scenePrelude)+temporalCloudMain;
       const resolve=temporal?batch.add('Temporal cloud resolve',vertexSource,temporalResolveFragment):null;
       if(separateVolume)for(const pass of volumePasses){
@@ -858,7 +861,9 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       if(terrainView){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,width,height);}
       if(worldBuffer)worldBuffer.begin(width,height);
       oceanField?.bind(program);
+      if(separateVolume&&cloudLighting)cloudLighting.bind(program,11);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if(separateVolume&&cloudLighting&&aurora){gl.activeTexture(gl.TEXTURE11);gl.bindTexture(gl.TEXTURE_2D,aurora.texture);}
       if(lunarView&&lunarResolved>0){moonSurface!.draw(lunarView,zoomExcess);gl.useProgram(program);}
       if(timed)timer?.section('volumes');
       checkpoint?.('world');

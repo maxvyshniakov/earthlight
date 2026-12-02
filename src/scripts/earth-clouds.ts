@@ -189,7 +189,7 @@ float cloudBaseDensity(vec3 point,float footprint,bool detailed,vec4 ellipse){
 }
 `;
 export interface CloudShaderParts {
-  lighting?:{declarations:string;shadowPrelude:string};
+  lighting?:{declarations:string;shadowPrelude:string;groundShadowPrelude?:string};
   /** Multiplier for the photographic plates in standalone comparisons. */
   photographicDensityScale?:string;
 }
@@ -275,7 +275,8 @@ function buildCloudShadowShader(parts:CloudShaderParts={}){return buildCloudDens
   return exp(-tau);
 }
 float cloudShadowAlong(vec3 point,vec3 lightDirection){return cloudLightTransmission(point,lightDirection,12.);}
-float cloudShadow(vec3 point){${parts.lighting?.shadowPrelude??''}return cloudLightTransmission(point,sunDirection,6.);}
+float cloudGroundShadow(vec3 point){${parts.lighting?.groundShadowPrelude??'return cloudShadowAlong(point,sunDirection);'}}
+float cloudShadow(vec3 point){${parts.lighting?.shadowPrelude??'return cloudLightTransmission(point,sunDirection,6.);'}}
 `;}
 export const cloudShadowShader=buildCloudShadowShader();
 export function buildCloudShader(mode:NightMode,parts:CloudShaderParts={}){return cloudCoverageShader+`// Once an octave is below the sampling footprint its contribution is exactly
