@@ -87,7 +87,7 @@ test('low texture limits and sampler counts leave traced lighting available',()=
 function allocationGL(failAt=Infinity){
   let unit=3,binding={prior:true},target={prior:true},allocations=0;
   const textures=new Set(),targets=new Set();
-  const gl={ACTIVE_TEXTURE:1,TEXTURE_BINDING_2D:2,FRAMEBUFFER_BINDING:3,TEXTURE15:15,
+  const gl={ACTIVE_TEXTURE:1,TEXTURE_BINDING_2D:2,FRAMEBUFFER_BINDING:3,TEXTURE0:0,TEXTURE15:15,
     FRAMEBUFFER_COMPLETE:100,
     getParameter:key=>key===1?unit:key===2?binding:target,
     getAttribLocation:()=>0,getUniformLocation:()=>null,

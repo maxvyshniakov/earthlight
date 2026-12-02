@@ -32,7 +32,7 @@ export function packStars(data:Float32Array){
  if(!Number.isInteger(count))throw Error('Expected eight values per star');
  const out=new Uint8Array(8+count*stride),view=new DataView(out.buffer);
  view.setUint32(0,MAGIC,true);view.setUint32(4,count,true);
- const offsets=columns.reduce<number[]>((list,size,i)=>[...list,i?list[i-1]+columns[i-1]*count:8],[]);
+ const offsets=columns.reduce<number[]>((list,_size,i)=>[...list,i?list[i-1]+columns[i-1]*count:8],[]);
  const write=(column:number,star:number,value:number)=>{const size=columns[column],at=offsets[column]+star*size;for(let b=0;b<size;b++)out[at+b]=(value>>>(8*b))&255;};
  for(let i=0;i<count;i++){
   const x=data[i*8],y=data[i*8+1],z=data[i*8+2],length=Math.hypot(x,y,z);
@@ -50,7 +50,7 @@ export function unpackStars(bytes:Uint8Array){
  if(bytes.byteLength<8||view.getUint32(0,true)!==MAGIC)throw Error('Invalid star catalog');
  const count=view.getUint32(4,true),stride=columns.reduce((a,b)=>a+b,0);
  if(!count||bytes.byteLength!==8+count*stride)throw Error('Invalid star catalog size');
- const offsets=columns.reduce<number[]>((list,size,i)=>[...list,i?list[i-1]+columns[i-1]*count:8],[]);
+ const offsets=columns.reduce<number[]>((list,_size,i)=>[...list,i?list[i-1]+columns[i-1]*count:8],[]);
  const read=(column:number,star:number)=>{const size=columns[column],at=offsets[column]+star*size;let v=0;for(let b=0;b<size;b++)v|=bytes[at+b]<<(8*b);return v>>>0;};
  const out=new Float32Array(count*8);
  for(let i=0;i<count;i++){

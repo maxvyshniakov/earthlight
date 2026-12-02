@@ -2,6 +2,7 @@ import {ShaderProgramBatch} from './shader-programs';
 import {textureImage2D} from './webgl-context';
 import {sceneShadersFor,vertexSource} from './scene-shader';
 import {perNightMode,type NightMode} from './physical-night';
+import {SCENE_UNITS} from './scene-texture-units';
 
 // Four adjacent heights per RGBA texel, eight guttered tiles, 32 heights.
 // Two 2048 x 1024 textures cost 16 MiB, including the unfinished replacement.
@@ -145,7 +146,7 @@ export class CloudLightingAtlas {
   static prepare(batch:ShaderProgramBatch,header:string,night:NightMode){return batch.add('Cloud lighting bake',vertexSource,header+bakeSourceFor(night));}
   constructor(private gl:WebGLRenderingContext,private program:WebGLProgram,private notify:()=>void,private mode:'fixed'|'budget'='fixed',drift=CLOUD_DRIFT){
     this.schedule=new CloudLightingSchedule(drift);
-    const unit=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE15);
+    const unit=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE0+SCENE_UNITS.cloudLightingAtlas);
     const binding=gl.getParameter(gl.TEXTURE_BINDING_2D),target=gl.getParameter(gl.FRAMEBUFFER_BINDING);
     try{
       this.framebuffer=gl.createFramebuffer();if(!this.framebuffer)throw Error('Cannot allocate cloud lighting target');
@@ -168,7 +169,7 @@ export class CloudLightingAtlas {
     this.position=gl.getAttribLocation(program,'position');
     gl.useProgram(program);
     for(const name of ['bakePatch','resolution','time','cameraPosition','sunDirection','cloudMapWidth','cloudTileLayout','zoomExcess'])this.uniforms[name]=gl.getUniformLocation(program,name);
-    gl.uniform1i(gl.getUniformLocation(program,'cloudMap'),2);gl.uniform1i(gl.getUniformLocation(program,'cloudTileAtlas'),9);
+    gl.uniform1i(gl.getUniformLocation(program,'cloudMap'),SCENE_UNITS.cloudMap);gl.uniform1i(gl.getUniformLocation(program,'cloudTileAtlas'),SCENE_UNITS.cloudTileAtlas);
   }
   /** Bake with a program built for another night mode. Self-shadowing does
    * not depend on the mode, so the baked atlas stays. */
@@ -209,7 +210,7 @@ export class CloudLightingAtlas {
     state.cloudLightingPatch=JSON.stringify(this.schedule.current?.patch??[]);
     state.cloudLightingBake=this.mode;state.cloudLightingRows=String(rows);state.cloudLightingDraws=String(this.bakeDraws);
   }
-  bind(program:WebGLProgram,unit=15){
+  bind(program:WebGLProgram,unit:number=SCENE_UNITS.cloudLightingAtlas){
     const gl=this.gl;
     let uniforms=this.bindings.get(program);
     if(!uniforms){uniforms={};for(const name of ['cloudLightingAtlas','cloudLightingReady','cloudLightingPatch'])uniforms[name]=gl.getUniformLocation(program,name);this.bindings.set(program,uniforms);}

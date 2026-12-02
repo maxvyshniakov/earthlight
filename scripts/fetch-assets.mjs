@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, mkdir, mkdtemp, readFile, rm, lstat, realpath } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { open, mkdir, readFile, lstat, realpath } from 'node:fs/promises';
 import { resolve, dirname, join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 

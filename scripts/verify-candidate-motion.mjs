@@ -14,16 +14,16 @@ try{
  await run('set','viewport','1440','900');
  for(const profile of ['reference','lighting','split','compact']){
   await run('open',`${base}/?render=${profile}&quality=fixed&motion=0&t=3235.65&pitch=-25&epoch=2026-10-06T01:32:27Z&look-grain=0`);
-  await run('wait','--fn',`(()=>{const s=document.querySelector('earthlight-explorer');return s?.dataset.exposure==='settled'&&s.dataset.assetPhase==='settled'&&['dayTiles','cloudTiles','nightTiles'].every(k=>!s.dataset[k]||JSON.parse(s.dataset[k]).pending===0)})()`);
+  await run('wait','--fn',`(()=>{const s=document.querySelector('earthlight-explorer');return s?.dataset.focus==='sharp'&&s.dataset.exposure==='settled'&&s.dataset.assetPhase==='settled'&&(!s.dataset.cloudLighting||s.dataset.cloudLighting!=='texture'||(s.dataset.cloudLightingReady==='1'&&s.dataset.cloudLightingProgress==='0'))&&['dayTiles','cloudTiles','nightTiles','terrainTiles'].every(k=>!s.dataset[k]||JSON.parse(s.dataset[k]).pending===0)})()`);
   const capture=await evaluate(`(async()=>{
    const s=document.querySelector('earthlight-explorer'),c=s.querySelector('canvas'),input=s.querySelector('.explorer-track input');
    const now=performance.now.bind(performance),fixed=now(),frames=[],poses=[],step=input.step;
    input.step='any';
    // Hold metering time fixed after it settles: compare rendering, not different
    // wall-clock exposure adaptation while screenshots are encoded.
-   const gl=c.getContext('webgl'),bind=gl.bindFramebuffer,draw=gl.drawArrays;
+   const gl=c.getContext('webgl2')??c.getContext('webgl'),bind=gl.bindFramebuffer,draw=gl.drawArrays;
    let target=gl.getParameter(gl.FRAMEBUFFER_BINDING),onFrame=null;
-   gl.bindFramebuffer=function(k,v){target=v;return bind.call(this,k,v);};
+   gl.bindFramebuffer=function(k,v){if(k===gl.FRAMEBUFFER||k===gl.DRAW_FRAMEBUFFER)target=v;return bind.call(this,k,v);};
    gl.drawArrays=function(...args){draw.apply(this,args);if(target===null&&onFrame){const done=onFrame;onFrame=null;done(c.toDataURL('image/png'));}};
    performance.now=()=>fixed;
    try{for(let i=0;i<8;i++){
@@ -34,7 +34,7 @@ try{
     });
     frames.push(png);poses.push(s.dataset.cameraBasis);
    }}finally{performance.now=now;gl.bindFramebuffer=bind;gl.drawArrays=draw;input.step=step;}
-   return {frames,poses,error:c.getContext('webgl').getError(),width:c.width,height:c.height};
+   return {frames,poses,error:gl.getError(),width:c.width,height:c.height};
   })()`);
   assert.equal(capture.error,0);images[profile]=[];
   for(let i=0;i<capture.frames.length;i++){

@@ -31,9 +31,9 @@ try{
   }
   // Count complete camera passes, not RAF callbacks or individual GPU draws.
   results.motion=await evaluate(`(async()=>{
-    const s=document.querySelector('earthlight-explorer'),gl=s.querySelector('canvas').getContext('webgl');
+    const s=document.querySelector('earthlight-explorer'),gl=s.querySelector('canvas').getContext('webgl2')??s.querySelector('canvas').getContext('webgl');
     const draw=gl.drawArrays,bind=gl.bindFramebuffer;let target=gl.getParameter(gl.FRAMEBUFFER_BINDING),frames=0;
-    gl.bindFramebuffer=function(k,v){target=v;return bind.call(this,k,v);};
+    gl.bindFramebuffer=function(k,v){if(k===gl.FRAMEBUFFER||k===gl.DRAW_FRAMEBUFFER)target=v;return bind.call(this,k,v);};
     gl.drawArrays=function(...a){if(target===null)frames++;return draw.apply(this,a);};
     try{
       const button=s.querySelector('.explorer-motion');button.click();const start=performance.now();
@@ -57,7 +57,7 @@ try{
   assert.equal(results.motion.settleTimeout,false,JSON.stringify(results.motion));
   assert.ok(results.motion.fps>20&&results.motion.fps<25.5,JSON.stringify(results.motion));assert.equal(results.motion.error,0);assert.equal(results.motion.idleFrames,0);
   console.log('Switching preserves camera, pause, image settings and speed; 24 fps cadence and idle passed',{fps:results.motion.fps,idleFrames:results.motion.idleFrames,settledAfterMs:results.motion.settledAfterMs});
-  await evaluate(`(async()=>{const c=document.querySelector('canvas'),gl=c.getContext('webgl'),e=gl.getExtension('WEBGL_lose_context');const lost=new Promise(r=>c.addEventListener('webglcontextlost',r,{once:true}));e.loseContext();await lost;gl.getError();const restored=new Promise(r=>c.addEventListener('webglcontextrestored',r,{once:true}));setTimeout(()=>e.restoreContext(),200);await restored;return true;})()`);
+  await evaluate(`(async()=>{const c=document.querySelector('canvas'),gl=c.getContext('webgl2')??c.getContext('webgl'),e=gl.getExtension('WEBGL_lose_context');const lost=new Promise(r=>c.addEventListener('webglcontextlost',r,{once:true}));e.loseContext();await lost;gl.getError();const restored=new Promise(r=>c.addEventListener('webglcontextrestored',r,{once:true}));setTimeout(()=>e.restoreContext(),200);await restored;return true;})()`);
   await run('wait','--fn',`document.querySelector('earthlight-explorer').hasAttribute('data-ready')&&document.querySelector('earthlight-explorer').dataset.assetPhase==='settled'`);
   await wait();results.restored=await state();assert.equal(results.restored.profile,'compact');assert.equal(results.restored.scale,'1.00');assert.equal(results.restored.error,0);
   await run('set','viewport','390','844');await wait();

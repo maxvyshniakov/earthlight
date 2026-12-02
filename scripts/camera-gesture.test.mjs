@@ -333,7 +333,7 @@ test('a Shift scroll shows that it looks while its events keep arriving',()=>env
   const controls=createFlightControls(env.surface,{
     enabled:()=>true,touching:()=>false,step:()=>false,key:()=>{},command:()=>{},device:()=>{},stop:()=>{},
     lens:()=>{},zoom:()=>{},roll:()=>{},action:value=>calls.push(value),
-    scroll:(x,y,intent)=>({kind:intent==='look'?'look':'fly',by:()=>{}}),forced:()=>'trackpad',
+    scroll:(_x,_y,intent)=>({kind:intent==='look'?'look':'fly',by:()=>{}}),forced:()=>'trackpad',
   });
   const wheel=values=>env.fire(env.surface,'wheel',{clientX:300,clientY:200,deltaX:0,deltaY:0,deltaMode:0,ctrlKey:false,shiftKey:false,altKey:false,...values});
   try{

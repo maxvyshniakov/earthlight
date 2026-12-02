@@ -41,7 +41,8 @@ import {CLOUD_PROPERTIES_OVERVIEW,CLOUD_PROPERTIES_PENDING,cloudPropertiesPath} 
 import { SceneAssets, sceneAssetPlan, vnp46NightOverview, type AssetRequest } from './scene-assets';
 import { sceneBufferSize, compactSurfaceOverview } from './scene-viewport';
 import { NOISE_TABLE_SIZE, NOISE_TABLE_UNIT, noiseTableData } from './noise-table';
-import { TemporalClouds, temporalShadersFor, TEMPORAL_FRESH_UNITS, TEMPORAL_HISTORY_UNITS, TEMPORAL_PREVIOUS_UNIT, TEMPORAL_RESOLVED_UNITS } from './cloud-temporal';
+import { SCENE_UNITS } from './scene-texture-units';
+import { TemporalClouds, temporalShadersFor, TEMPORAL_FRESH_UNITS, TEMPORAL_HISTORY_UNITS, TEMPORAL_PREVIOUS_UNIT } from './cloud-temporal';
 import { vertexSource, sceneShadersFor, buildSceneShaders } from './scene-shader';
 import { NIGHT_EXCESS, physicalNight, type NightMode } from './physical-night';
 import { CameraExposure } from './camera-exposure';
@@ -63,7 +64,7 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       wantsMoonSurface,wantsAurora,supportsAurora,streamDetail,modisStudy,cloudProperties,
       supportsTerrain,supportsTerrainTiles,supportsGalaxyTiles,dayPyramid,supportsCloudTiles,
       noiseTable,supportsSourceAttenuation,supportsSolarTransmission,motionShutter}=renderPlan;
-    const {profile,clouds,cloudDay,skyShutter}=options;
+    const {profile,cloudDay,skyShutter}=options;
     const {terrainView,terrainBound}=lab;
     let oceanField:OceanField|null=null;
     let cloudLighting:CloudLightingAtlas|null=null;
@@ -382,23 +383,23 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       gl.uniform1f(gl.getUniformLocation(program, 'surfaceEnabled'),options.surface?1:0);
       gl.uniform2f(gl.getUniformLocation(program,'nightMapResolution'),1,1);
       ['surfaceMap','nightMap','cloudMap'].forEach((name,index)=>gl.uniform1i(gl.getUniformLocation(program!,name),index));
-      gl.uniform1i(gl.getUniformLocation(program,'dayTileAtlas'),0);
-      if(supportsCloudTiles)gl.uniform1i(gl.getUniformLocation(program,'cloudTileAtlas'),0);
-      gl.uniform1i(gl.getUniformLocation(program,'starMap'),3);
-      gl.uniform1i(gl.getUniformLocation(program,'opticalPsf'),4);
-      gl.uniform1i(gl.getUniformLocation(program,'milkyWayMap'),5);
+      gl.uniform1i(gl.getUniformLocation(program,'dayTileAtlas'),SCENE_UNITS.surfaceMap);
+      if(supportsCloudTiles)gl.uniform1i(gl.getUniformLocation(program,'cloudTileAtlas'),SCENE_UNITS.surfaceMap);
+      gl.uniform1i(gl.getUniformLocation(program,'starMap'),SCENE_UNITS.starMap);
+      gl.uniform1i(gl.getUniformLocation(program,'opticalPsf'),SCENE_UNITS.opticalPsf);
+      gl.uniform1i(gl.getUniformLocation(program,'milkyWayMap'),SCENE_UNITS.milkyWayMap);
       gl.uniform1f(gl.getUniformLocation(program,'galaxyMapWidth'),1);
-      if(supportsTerrain)gl.uniform1i(gl.getUniformLocation(program,'terrainMap'),8);
+      if(supportsTerrain)gl.uniform1i(gl.getUniformLocation(program,'terrainMap'),SCENE_UNITS.terrainMap);
       if(plan.attenuation){
         sourceProgram=batch.take(plan.attenuation);
         sourcePosition=gl.getAttribLocation(sourceProgram,'position');
         for(const name of ['zoomExcess','resolution','time','cameraPosition','cameraBasis','sunDirection','moon','pointGhosts[0]','solarRows[0]','cloudMapWidth','cloudTileLayout'])sourceUniforms[name]=gl.getUniformLocation(sourceProgram,name);
-        gl.useProgram(sourceProgram);gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudMap'),2);
-        if(supportsCloudTiles)gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudTileAtlas'),9);
+        gl.useProgram(sourceProgram);gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudMap'),SCENE_UNITS.cloudMap);
+        if(supportsCloudTiles)gl.uniform1i(gl.getUniformLocation(sourceProgram,'cloudTileAtlas'),SCENE_UNITS.cloudTileAtlas);
       }
       if(separateVolume){
         const uniformNames=['zoomExcess','resolution','cloudResolution','time','cameraPosition','cameraBasis','sunDirection','moon','lunarIrradiance','galacticBasis','pixelRatio','stormSources[0]','galaxyAmount','solarVisibility','solarImage','cloudMapWidth','galaxyMapWidth','nightMapResolution','mapsReady','surfaceEnabled','cloudTileLayout','nightTileLayout','sceneLinear','displayP3'];
-        const samplers={surfaceMap:0,nightMap:1,cloudMap:2,opticalPsf:4,milkyWayMap:5,nightTileAtlas:7,cloudTileAtlas:9,auroraMap:11,solarTransmission:12,worldScene:14,cameraState:10,cloudRadiance:6,cloudDepth:13,noiseTable:NOISE_TABLE_UNIT,temporalRadiance:TEMPORAL_RESOLVED_UNITS[0],temporalDepth:TEMPORAL_RESOLVED_UNITS[1]};
+        const samplers={surfaceMap:SCENE_UNITS.surfaceMap,nightMap:SCENE_UNITS.nightMap,cloudMap:SCENE_UNITS.cloudMap,opticalPsf:SCENE_UNITS.opticalPsf,milkyWayMap:SCENE_UNITS.milkyWayMap,nightTileAtlas:SCENE_UNITS.nightTileAtlas,cloudTileAtlas:SCENE_UNITS.cloudTileAtlas,auroraMap:SCENE_UNITS.auroraMap,solarTransmission:SCENE_UNITS.solarTransmission,worldScene:SCENE_UNITS.worldScene,cameraState:SCENE_UNITS.cameraState,cloudRadiance:SCENE_UNITS.cloudRadiance,cloudDepth:SCENE_UNITS.cloudDepth,noiseTable:SCENE_UNITS.noiseTable,temporalRadiance:SCENE_UNITS.temporalResolvedRadiance,temporalDepth:SCENE_UNITS.temporalResolvedDepth};
         for(const pass of plan.volumePasses){
           const cloudPass=pass==='cloud';
           const fallbackPass=pass==='fallback',temporalPass=pass==='temporalCloud';
@@ -861,9 +862,9 @@ export function createSceneRenderer(gl:WebGLRenderingContext,canvas:HTMLCanvasEl
       if(terrainView){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,width,height);}
       if(worldBuffer)worldBuffer.begin(width,height);
       oceanField?.bind(program);
-      if(separateVolume&&cloudLighting)cloudLighting.bind(program,11);
+      if(separateVolume&&cloudLighting)cloudLighting.bind(program,SCENE_UNITS.worldCloudLighting);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if(separateVolume&&cloudLighting&&aurora){gl.activeTexture(gl.TEXTURE11);gl.bindTexture(gl.TEXTURE_2D,aurora.texture);}
+      if(separateVolume&&cloudLighting&&aurora){gl.activeTexture(gl.TEXTURE0+SCENE_UNITS.auroraMap);gl.bindTexture(gl.TEXTURE_2D,aurora.texture);}
       if(lunarView&&lunarResolved>0){moonSurface!.draw(lunarView,zoomExcess);gl.useProgram(program);}
       if(timed)timer?.section('volumes');
       checkpoint?.('world');

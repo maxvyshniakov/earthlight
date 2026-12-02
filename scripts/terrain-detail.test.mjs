@@ -103,7 +103,7 @@ test('whole DEM upload preserves every atlas byte and publishes only after compl
     for(let row=0;row<h;row++)bytes.set(data.subarray(row*w*4,(row+1)*w*4),((y+row)*edge+x)*4);
    }};
   const jobs=[];
-  const work={network:{run:async(_,signal,f)=>f()},upload:(_,signal,f)=>new Promise((resolve,reject)=>jobs.push(()=>{if(signal.aborted){reject(signal.reason);return;}f();resolve();}))};
+  const work={network:{run:async(_,_signal,f)=>f()},upload:(_,signal,f)=>new Promise((resolve,reject)=>jobs.push(()=>{if(signal.aborted){reject(signal.reason);return;}f();resolve();}))};
   const atlas=new TerrainStream(gl,mobile,()=>{},work,undefined,undefined,mode);
   atlas.fineData=async()=>[pixels,pixels,pixels,pixels];
   // Last paired cells exercise the atlas edge, beyond the indirection row.

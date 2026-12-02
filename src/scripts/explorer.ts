@@ -854,7 +854,7 @@ export class EarthlightExplorer extends HTMLElement {
       touching:()=>!!touch?.active,
       stop:()=>{navigation.stop();settleLens();},
     });
-    const disposeCameraDrag=dragSurface?createCameraDrag(dragSurface,camera,(x,y,intent)=>{
+    const disposeCameraDrag=dragSurface?createCameraDrag(dragSurface,camera,(x,_y,intent)=>{
       if(x===null||!ready()){delete dragSurface.dataset.cursor;flightControls?.clearAction();return;}
       // A plain drag moves over Earth wherever it starts, so the cursor is Earth's.
       const kind=intent==='auto'?'fly':intent;
