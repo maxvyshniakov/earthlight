@@ -4,6 +4,12 @@ import type {ShaderProgramBatch} from './shader-programs';
 // weather below is a deterministic artistic preset, not a historical forecast.
 // NOAA: https://library.oarcloud.noaa.gov/noaa_documents.lib/NESDIS/NCEI/WWM_Report_2025.pdf
 export const magneticNorth=[1410.8,-4545.4,29351.8].map((v,_,a)=>v/Math.hypot(...a));
+const magneticEast=(()=>{const l=Math.hypot(magneticNorth[1],magneticNorth[0]);return [-magneticNorth[1]/l,magneticNorth[0]/l,0];})();
+const magneticSouthNorth=[
+  magneticNorth[1]*magneticEast[2]-magneticNorth[2]*magneticEast[1],
+  magneticNorth[2]*magneticEast[0]-magneticNorth[0]*magneticEast[2],
+  magneticNorth[0]*magneticEast[1]-magneticNorth[1]*magneticEast[0],
+];
 
 /** Conservative frustum test of spheres enclosing the two emitting caps. */
 export function auroraInView(camera:number[],basis:number[],aspect:number,focal=1.25){
@@ -113,25 +119,32 @@ void main(){
 /** Sample count is explicit so convergence fixtures compile the same integral. */
 export function auroraShaderForSteps(steps=128){
  if(!Number.isSafeInteger(steps)||steps<1)throw new RangeError('Aurora integration steps must be a positive integer');
+ const blockSteps=steps>=32&&steps%4===0?4:1;
+ const blockCount=steps/blockSteps;
  return `
 uniform sampler2D auroraFootprint;
 #ifdef AURORA_SOLAR_UNIFORM
 uniform float auroraSolarAzimuth;
 #endif
-vec3 auroraDensity(vec3 point,float footprint,vec3 rayStep,out vec3 diffuse){
+const vec3 auroraAxis=vec3(${magneticNorth.join(',')});
+const vec3 auroraEast=vec3(${magneticEast.join(',')});
+const vec3 auroraNorth=vec3(${magneticSouthNorth.join(',')});
+vec3 auroraSample(vec3 point,float footprint,vec3 rayStep,bool wantDiffuse,out vec3 diffuse){
  diffuse=vec3(0.);
  float radius=length(point),height=(radius-1.)*6371.;
  if(height<85.||height>420.)return vec3(0.);
- const vec3 axis=vec3(${magneticNorth.join(',')});
  vec3 n=point/radius;
- float latitude=dot(n,axis),pole=sign(latitude);
+ float latitude=dot(n,auroraAxis),pole=sign(latitude);
  // Map each altitude along a dipolar field line to the 110 km footprint.
- float colat=asin(sqrt(clamp((1.-latitude*latitude)*(1.+110./6371.)/radius,0.,1.)));
- if(colat<.20||colat>.73)return vec3(0.);
+ float sin2=clamp((1.-latitude*latitude)*(1.+110./6371.)/radius,0.,1.);
+ // sin(.20)^2 and sin(.73)^2 reject out-of-oval samples before sqrt/asin.
+ if(sin2<.0394695||sin2>.444656)return vec3(0.);
  float night=1.-smoothstep(-.16,.04,dot(n,sunDirection));
  if(night<=0.)return vec3(0.);
- vec3 east=normalize(cross(vec3(0.,0.,1.),axis)),north=cross(axis,east);
- float azimuth=atan(dot(n,north),dot(n,east));
+ float fieldSin=sqrt(sin2),fieldCos=sqrt(max(0.,1.-sin2));
+ float colat=asin(fieldSin);
+ float ne=dot(n,auroraEast),nn=dot(n,auroraNorth);
+ float azimuth=atan(nn,ne);
  // Slowly advect and fold the fixed emission field in magnetic coordinates.
  // Motion deforms whole field lines, so the upper/lower curtain stays joined.
  float drift=time*.000002;
@@ -145,7 +158,7 @@ vec3 auroraDensity(vec3 point,float footprint,vec3 rayStep,out vec3 diffuse){
  // Depends only on the Sun and the fixed dipole; evaluated once per frame.
  float solarAzimuth=auroraSolarAzimuth;
 #else
- float solarAzimuth=atan(dot(sunDirection,north),dot(sunDirection,east));
+ float solarAzimuth=atan(dot(sunDirection,auroraNorth),dot(sunDirection,auroraEast));
 #endif
  float localTimeAngle=azimuth-solarAzimuth;
  float nightward=.035*cos(localTimeAngle);
@@ -155,9 +168,8 @@ vec3 auroraDensity(vec3 point,float footprint,vec3 rayStep,out vec3 diffuse){
  // Filter in atlas texels, not just latitude radians. Longitude texels get
  // narrower toward the pole; a ray step can cross several fine light rays.
  // The analytic Jacobian includes field-line inclination and animated folding.
- vec3 azimuthGradient=(north*dot(n,east)-east*dot(n,north))/(radius*max(.0001,1.-latitude*latitude));
- float fieldSin=sin(colat),fieldCos=cos(colat);
- vec3 colatGradient=(1.+110./6371.)*(-2.*latitude*axis+(3.*latitude*latitude-1.)*n)
+ vec3 azimuthGradient=(auroraNorth*ne-auroraEast*nn)/(radius*max(.0001,1.-latitude*latitude));
+ vec3 colatGradient=(1.+110./6371.)*(-2.*latitude*auroraAxis+(3.*latitude*latitude-1.)*n)
    /(radius*radius*max(.0001,2.*fieldSin*fieldCos));
  float bendSlope=.018*cos(waveA)+activity*.068*cos(waveB)+activitySlope*.004*sin(waveB);
  vec3 uGradient=azimuthGradient*(2048./6.283185307);
@@ -170,71 +182,142 @@ vec3 auroraDensity(vec3 point,float footprint,vec3 rayStep,out vec3 diffuse){
  #else
  vec4 field=texture2D(auroraFootprint,uv,-16.);
  #endif
- if(max(max(field.r,field.g),field.a)<=0.)return vec3(0.);
+ float hasDiscrete=max(field.r,field.g);
+ if(hasDiscrete<=0.&&(!wantDiffuse||field.a<=0.))return vec3(0.);
+ float top=1.-smoothstep(360.,420.,height);
+ float visibility=night*top*(1.-smoothstep(.715,.73,colat))*.0011;
+ float upper=.5+.5*sin(azimuth*7.+pole*3.);
+ float redCenter=245.+85.*upper;
+ float red=exp(-.5*pow((height-redCenter)/(35.+25.*upper),2.));
+ if(wantDiffuse&&field.a>0.){
+  // Diffuse green self-emission has no sharp lower rim or discrete ray mask.
+  // Smooth activity keeps the inter-arc field continuous through dim ray gaps.
+  float diffuseHeight=smoothstep(95.,120.,height)*exp(-.5*pow((height-145.)/38.,2.))
+    *(1.-smoothstep(220.,270.,height));
+  float diffuseActivity=(.88+.12*sin(azimuth*3.-time*.008))
+    *(.25+.75*smoothstep(-.2,.8,-cos(localTimeAngle)));
+  diffuse=(vec3(.10,1.,.26)*diffuseHeight*.16
+    +vec3(1.,.018,.055)*red*.009)*field.a*diffuseActivity*visibility;
+ }
+ if(hasDiscrete<=0.)return vec3(0.);
  float precipitation=.65+.55*pow(.5+.5*sin(azimuth*13.-time*.065
    +.8*sin(azimuth*5.+time*.019)),2.);
  float curtains=field.r*4.*precipitation,bodyField=field.g*precipitation;
  // Precipitation varies along AND between folds. The lower edge is not one
  // spherical altitude, and red peak heights vary independently at larger scale.
- float upper=.5+.5*sin(azimuth*7.+pole*3.);
  float lower=99.+38.*smoothstep(.12,.88,field.b);
  float verticalStep=abs(dot(n,rayStep))*6371.;
  // The lower boundary also changes horizontally across a sample footprint.
  float heightFootprint=verticalStep+1.5*max(pixelTexels,stepTexels);
  float edgeWidth=max(2.5,heightFootprint*.5);
  float rise=smoothstep(lower-edgeWidth,lower+edgeWidth,height);
- float green=rise*exp(-pow(max(0.,height-lower)/(28.+90.*upper*upper),1.5))
-   *(1.-smoothstep(240.,290.,height));
- // Soft body joins the fine rays above each discrete lower rim.
- float body=rise*exp(-pow(max(0.,height-lower)/(65.+35.*upper),1.5))
-   *(1.-smoothstep(220.,285.,height));
- float coreWidth=sqrt(4.*4.+heightFootprint*heightFootprint/12.);
- float core=exp(-.5*pow((height-lower-4.)/coreWidth,2.))*4./coreWidth;
- float redCenter=245.+85.*upper;
- float red=exp(-.5*pow((height-redCenter)/(35.+25.*upper),2.));
- float violet=exp(-.5*pow((height-lower)/5.,2.))*.16;
- // Diffuse green self-emission has no sharp lower rim or discrete ray mask.
- // Smooth activity keeps the inter-arc field continuous through dim ray gaps.
- float diffuseHeight=smoothstep(95.,120.,height)*exp(-.5*pow((height-145.)/38.,2.))
-   *(1.-smoothstep(220.,270.,height));
- float diffuseActivity=(.88+.12*sin(azimuth*3.-time*.008))
-   *(.25+.75*smoothstep(-.2,.8,-cos(localTimeAngle)));
- float top=1.-smoothstep(360.,420.,height);
- float visibility=night*top*(1.-smoothstep(.715,.73,colat))*.0011;
- diffuse=(vec3(.10,1.,.26)*diffuseHeight*.16
-   +vec3(1.,.018,.055)*red*.009)*field.a*diffuseActivity*visibility;
- return (vec3(.055,1.,.18)*(green*.9+core*1.8)*curtains
-   +vec3(.10,1.,.26)*body*bodyField*.65
-   +vec3(1.,.018,.055)*red*bodyField*.085
-   +vec3(.38,.045,1.)*violet*curtains)*visibility;
+ vec3 discrete=vec3(0.);
+ if(curtains>0.){
+  float green=rise*exp(-pow(max(0.,height-lower)/(28.+90.*upper*upper),1.5))
+    *(1.-smoothstep(240.,290.,height));
+  float coreWidth=sqrt(4.*4.+heightFootprint*heightFootprint/12.);
+  float core=exp(-.5*pow((height-lower-4.)/coreWidth,2.))*4./coreWidth;
+  float violet=exp(-.5*pow((height-lower)/5.,2.))*.16;
+  discrete+=(vec3(.055,1.,.18)*(green*.9+core*1.8)+vec3(.38,.045,1.)*violet)*curtains;
+ }
+ if(bodyField>0.){
+  // Soft body joins the fine rays above each discrete lower rim.
+  float body=rise*exp(-pow(max(0.,height-lower)/(65.+35.*upper),1.5))
+    *(1.-smoothstep(220.,285.,height));
+  discrete+=(vec3(.10,1.,.26)*body*.65+vec3(1.,.018,.055)*red*.085)*bodyField;
+ }
+ return discrete*visibility;
+}
+vec3 auroraDensity(vec3 point,float footprint,vec3 rayStep,out vec3 diffuse){
+ return auroraSample(point,footprint,rayStep,true,diffuse);
 }
 vec3 auroraDensity(vec3 point,float footprint){
  vec3 diffuse;
- vec3 discrete=auroraDensity(point,footprint,vec3(0.),diffuse);
+ vec3 discrete=auroraSample(point,footprint,vec3(0.),true,diffuse);
  return discrete+diffuse;
 }
+#if defined(AURORA_LOD) && !defined(AURORA_BYTE_TARGET)
+bool auroraBlockOccupied(vec3 point,float footprint,vec3 blockStep){
+ float radius=length(point);
+ vec3 n=point/radius;
+ float latitude=dot(n,auroraAxis),pole=sign(latitude);
+ float sin2=clamp((1.-latitude*latitude)*(1.+110./6371.)/radius,0.,1.);
+ // Conservatively reject blocks wholly outside the [0.20, 0.73] oval or sunlit.
+ if(sin2<.018||sin2>.52||dot(n,sunDirection)>.09)return false;
+ float fieldSin=sqrt(sin2),fieldCos=sqrt(max(0.,1.-sin2));
+ float colat=asin(fieldSin);
+ float ne=dot(n,auroraEast),nn=dot(n,auroraNorth);
+ float azimuth=atan(nn,ne);
+ float drift=time*.000002;
+ float activity=.5+.5*sin(azimuth*3.+1.7);
+ float waveA=azimuth*9.-time*.045,waveB=azimuth*17.+time*.028;
+ #ifdef AURORA_SOLAR_UNIFORM
+ float solarAzimuth=auroraSolarAzimuth;
+ #else
+ float solarAzimuth=atan(dot(sunDirection,auroraNorth),dot(sunDirection,auroraEast));
+ #endif
+ float localTimeAngle=azimuth-solarAzimuth;
+ float bend=.035*cos(localTimeAngle)+.002*sin(waveA)+activity*.004*sin(waveB);
+ vec2 uv=vec2(azimuth/6.283185307+.5+drift,((colat+bend-.18)/.55+step(0.,pole))*.5);
+ vec3 azimuthGradient=(auroraNorth*ne-auroraEast*nn)/(radius*max(.0001,1.-latitude*latitude));
+ vec3 colatGradient=(1.+110./6371.)*(-2.*latitude*auroraAxis+(3.*latitude*latitude-1.)*n)
+   /(radius*radius*max(.0001,2.*fieldSin*fieldCos));
+ float bendSlope=.018*cos(waveA)+activity*.068*cos(waveB)+1.5*cos(azimuth*3.+1.7)*.004*sin(waveB);
+ vec3 uGradient=azimuthGradient*(2048./6.283185307);
+ vec3 vGradient=(colatGradient+(bendSlope-.035*sin(localTimeAngle))*azimuthGradient)*(512./.55);
+ float pixelTexels=footprint*max(length(uGradient),length(vGradient));
+ float stepTexels=max(abs(dot(uGradient,blockStep)),abs(dot(vGradient,blockStep)));
+ float lod=max(0.,log2(max(1.,max(pixelTexels,stepTexels)+6.)))+1.;
+ vec4 field=texture2DLodEXT(auroraFootprint,uv,lod);
+ return max(max(field.r,field.g),field.a)>0.;
+}
+#endif
 vec3 auroraIntegral(vec3 ray,float start,float end,float pixelAngle){
  if(end<=start)return vec3(0.);
  float stepLength=(end-start)/${steps}.;
  vec3 light=vec3(0.);
+#if defined(AURORA_LOD) && !defined(AURORA_BYTE_TARGET)
+ for(int b=0;b<${blockCount};b++){
+  float blockStart=start+float(b)*${blockSteps}.*stepLength;
+  float blockMid=blockStart+${(blockSteps*.5).toFixed(1)}*stepLength;
+  if(${blockSteps>1?'!auroraBlockOccupied(cameraPosition+ray*blockMid,blockMid*pixelAngle,ray*(stepLength*'+blockSteps+'.))':'false'})continue;
+  for(int s=0;s<${blockSteps};s++){
+   float distance=blockStart+(float(s)+.5)*stepLength;
+   float footprint=distance*pixelAngle;
+   vec3 diffuse;
+   vec3 coarse=auroraSample(cameraPosition+ray*distance,footprint,ray*stepLength,true,diffuse);
+   light+=diffuse*stepLength*6371.;
+   if(max(coarse.r,max(coarse.g,coarse.b))>0.){
+    for(int j=0;j<8;j++){
+     float fineDistance=distance+((float(j)+.5)/8.-.5)*stepLength;
+     vec3 unusedDiffuse;
+     light+=auroraSample(cameraPosition+ray*fineDistance,fineDistance*pixelAngle,
+       ray*(stepLength/8.),false,unusedDiffuse)*(stepLength/8.)*6371.;
+    }
+   }
+  }
+ }
+#else
  for(int i=0;i<${steps};i++){
   float distance=start+(float(i)+.5)*stepLength;
   float footprint=distance*pixelAngle;
   // A conservative coarse footprint finds the emitting sheets. Refine only
   // occupied intervals: thin lower edges need more samples than empty space.
   vec3 diffuse;
-  vec3 coarse=auroraDensity(cameraPosition+ray*distance,footprint,ray*stepLength,diffuse);
+  vec3 coarse=auroraSample(cameraPosition+ray*distance,footprint,ray*stepLength,true,diffuse);
   // The smooth diffuse field needs no eight-way refinement. Only sharp sheets
   // pay that cost; a wide luminous region must not multiply fragment work.
   light+=diffuse*stepLength*6371.;
   if(max(coarse.r,max(coarse.g,coarse.b))>0.){
    for(int j=0;j<8;j++){
     float fineDistance=distance+((float(j)+.5)/8.-.5)*stepLength;
-    light+=auroraDensity(cameraPosition+ray*fineDistance,fineDistance*pixelAngle,
-      ray*(stepLength/8.),diffuse)*(stepLength/8.)*6371.;
+    vec3 unusedDiffuse;
+    light+=auroraSample(cameraPosition+ray*fineDistance,fineDistance*pixelAngle,
+      ray*(stepLength/8.),false,unusedDiffuse)*(stepLength/8.)*6371.;
    }
   }
  }
+#endif
  return light;
 }
 vec3 auroraSegment(vec3 ray,float start,float end,float pixelAngle){
