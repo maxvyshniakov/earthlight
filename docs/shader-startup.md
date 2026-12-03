@@ -55,3 +55,29 @@ items in [the acceptance plan](lab/orbital-performance-targets.md).
 On 2026-10-10 the seven CPU tests and both real WebGL browser suites passed
 on an M2 Max in Chromium, including loss before the first asset request and
 failed restoration. This does not establish cold-network or target-device timing.
+
+## Compilation cost reduction (December 2026)
+
+Profiling cold compilation on Intel UHD 630 (Mesa 25.2.8, Chrome 155,
+`scripts/profile-linux-startup.py`) showed `CameraFinish` alone consumed ~6.9 s
+of the 14.5 s fresh-profile compile because five call sites to `lensReflections`
+inlined ~60 copies of `apertureGhost`, `barrelGhost` and `fieldGhost` on Mesa's
+NIR/FS backend, while `sourceTransmissionFragment` compiled a nested 16 × 96 loop
+and `CloudLightingAtlas` compiled its 4× inlined bake shader upfront.
+
+Commit `c52db4d` (verified in [round2-carbon-optimizations-2026-12-03.md](lab/round2-carbon-optimizations-2026-12-03.md)):
+- Flattened `sourceTransmissionFragment` into a 20 × 1 single-ray-per-pixel pass
+  plus a 5 × 1 reduction pass (`sourceTransmissionReduceFragment`).
+- Collapsed `CloudLightingAtlas`'s 4× inlined `cloudShadow` into a 4-iteration
+  loop and deferred bake program compilation asynchronously until after the first
+  frame renders.
+- Deduplicated outer `reflectionsAt` and `fieldReflections` into loops while
+  keeping inner `lensReflections` unrolled (rolling the inner ghost loops saved
+  another ~0.6 s of cold compile but pushed Intel Gen9 from SIMD16 to SIMD8 and
+  added `+1.5 to +3.6 ms` to every frame).
+
+Measured on Intel UHD 630 (`96c70c9 → 336a55e`):
+- Fresh profile: `shaderCompileMs` **14,482 → 10,561 ms (−27.1%)**, `firstFrame`
+  **15,318 → 11,598 ms (−24.3%)**.
+- Same-profile reload: `shaderCompileMs` **6,027 → 3,800 ms (−37.0%)**,
+  `firstFrame` **6,273 → 4,016 ms (−36.0%)**.

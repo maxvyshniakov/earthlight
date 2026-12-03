@@ -355,3 +355,61 @@ wins are lower memory, fewer repeated blur samples and bounded shared work.
 The new pass has not been remeasured on the physical phone. Browser checks cover
 both HDR storage paths, Save-Data, failed/slow assets, context loss during queued
 uploads and after settling, rotation, and desktop/touch popover dragging.
+
+## Shader work, cloud envelope, and startup pass (December 2026)
+
+Controlled A/B/A runs on Intel UHD 630 (Mesa 25.2.8, Chrome 155, native Wayland,
+WebGL2, `compact` profile, `quality=fixed`, 1248 × 615, `look-grain=0`) reduced
+steady-state GPU frame times and cold compilation without visual degradation
+relative to `985b60d` (`earthlight 0.2.1`):
+
+| Scene | `985b60d` | `071d7c3` | Cumulative GPU savings |
+| --- | ---: | ---: | ---: |
+| `clouds` (`t=3235.65, pitch=-25`) | 100.29 ms | **72.3–72.8 ms** | **−27.4% to −27.9%** |
+| `day` (`t=3235.65, pitch=0`) | 43.75 ms | **37.16 ms** | **−15.1%** |
+| `night` (`t=610.87, pitch=0`) | 48.32 ms | **35.92 ms** | **−25.7%** |
+| `limb` (`t=2488.1, pitch=0`) | 45.88 ms | **33.29 ms** | **−27.4%** |
+
+What shipped in `985b60d..071d7c3`:
+- Aurora empty-block skipping via conservative half-float footprint mips and
+  `sin2` out-of-oval rejection (`src/scripts/aurora.ts`).
+- World/surface pruning: direct `terrainWaterMask` at LOD 0, scale-cancelling
+  `terrainDataAtScale`, ocean `terrainTrackBound == 0` early-outs, daytime
+  `nightMap` skip, fused gamma `pow`, and `cloudLightingAtlas` reuse for ground
+  shadows inside the settled orbital patch.
+- Scalarized `atmosphere()` / `airglowActivity()` / `cityHaze()` volume loops.
+- Coverage-independent cloud vertical envelope rejection before detail tile
+  fetches, pre-loop `[0.8, 9.275]` km raymarch step clamping, and WebGL2 single-draw
+  MRT histogram exposure (`src/scripts/earth-clouds.ts`, `src/scripts/camera-exposure.ts`).
+- WebGL2 vertex-hoisted `CameraFinish` state, lazy `CameraGlare` atlas copy
+  (−8 draws/frame), 1-bit settled tile flag in `SurfaceTiles`, and shared `R16F`
+  `resolvedDepth` in `TemporalClouds`.
+- Cold shader startup work documented in [Shader startup](shader-startup.md).
+
+In 45-second normal animated playback on Intel UHD 630 (`profile-linux-delivery.py`,
+1536 × 738 CSS at DPR 1.25, no GPU timer queries), Round 2 (`96c70c9 → 071d7c3`)
+lifted `fixed` (`1920 × 923`) delivery from 9.82 to **11.49 FPS (+17.0%)** while
+cutting gaps >100 ms from 300 to 186 (−38%) and first-frame time from 15.62 to
+11.64 s; `adaptive` rose from 36.76 FPS at `960 × 461` to **37.24 FPS at
+`1053 × 506` (+20.4% more rendered pixels)**. Full A/B/A tables and rejected
+experiments are in [shader-work-and-cloud-envelope-2026-12-02.md](lab/shader-work-and-cloud-envelope-2026-12-02.md)
+and [round2-carbon-optimizations-2026-12-03.md](lab/round2-carbon-optimizations-2026-12-03.md).
+
+### Hardware pitfalls and visual gates
+
+- **Intel Gen9 (UHD 630) SIMD16 → SIMD8 register cliff.** Compiling an extra
+  heavy branch, nested loop, or extra live variable into a full-screen fragment
+  shader drops Mesa's Gen9 backend from SIMD16 to SIMD8 even when the branch runs
+  on `<0.2%` of pixels, adding `+1.2 to +5.1 ms` across the entire frame. This
+  forced reverts of: extra live variables inside `cloudIntegral`, a
+  `terrainHeightBytes` wrapper, inner `for` loops inside `lensReflections`, a
+  GPU `cloudBound` empty-space pyramid inside `temporalCloud`, and an inline
+  horizon fallback inside `temporalComposite`.
+- **Wide-angle twilight limb gate (`lens=0.5`, portrait).** Standard `1×`
+  day/clouds/limb views can look clean while a wide-angle sunrise/twilight limb
+  compresses the atmospheric gradient into 4–5 buffer pixels. A quarter-resolution
+  clear-air pass (`clear-air-quarter`) saved 14–20% on `clouds` and `limb`, but
+  produced unacceptable 2 × 2 sawtooth artifacts along a `0.5×` twilight arc
+  (`max = 250 / 255`, `>8 = 0.2594%` at `quality=fixed`) and was rejected. Any
+  future sub-resolution atmosphere or cloud pass must pass a `lens=0.5` twilight
+  limb check in addition to the standard four scenes.
