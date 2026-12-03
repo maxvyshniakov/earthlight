@@ -18,10 +18,11 @@ Two verified branches were produced on top of `96c70c9` and tested on real Intel
    - `336a55e` (`src/scripts/earth-clouds.ts`, `scripts/fixtures/night-mode-sources.json`):
      - Pre-clamped the cloud raymarch `[firstStep, stopStep]` range to the constant `[0.8, 9.275]` km cloud shell before the loop (guarding the inner-shell exit with `innerDisc > 0. || groundDistance > 0.` so grazing limb arcs are never clipped) and reused scalar ray distance `t` for `t * invPixelFocal` and `weightedDistance`.
 
-2. **Tier 2 (`perf/candidate-clear-air-quarter`, commit `bffc4dc` stacked on `336a55e`) — quarter-resolution clear air & airglow**:
+2. **Tier 2 (`perf/candidate-clear-air-quarter`, commit `bffc4dc` stacked on `336a55e`) — REJECTED after mobile/wide-angle twilight limb review**:
    - `src/scripts/clear-air-buffer.ts`, `src/scripts/scene-renderer.ts`, `src/scripts/scene-shader.ts`, `src/scripts/scene-texture-units.ts`, `scripts/fixtures/night-mode-sources.json`:
      - Evaluates Rayleigh scattering, solar aureole, city haze, airglow, and `atmosphericChroma` once per `2 x 2` pixel block in a `W/2 x H/2` MRT pass (`RGBA16F` output-linear sum + scalar `opticalDepth`; `RG16F` `(altKm, groundSign)`).
      - Reconstructs full-resolution clear air in `temporalComposite` via an altitude- and class-guided bilateral upsample (keeping zero inline raymarching in `temporalComposite` so Gen9 stays SIMD16), strictly separating clear sky (`altKm < 0`) from cloud/ground stops (`altKm >= 0`) with a widened `4 x 4` same-class search on the `~0.06%` of pixels straddling a 1-pixel cloud crest or horizon silhouette.
+     - **Why rejected**: while the four standard `1x` benchmark scenes showed small diffs (`MAE <= 0.062`), live wide-angle (`lens=0.5`, portrait `412 x 915`) twilight/sunrise limb inspection (`t=1960.38, epoch=2026-12-03T00:30:02.367Z, flight=free, position=0.03644467,0.10750283,1.06132161`) compressed the entire orange-blue sunrise arc into ~4–5 buffer pixels, exposing severe 2x2 stairstepping along the diagonal arc (`max = 250 / 255`, `>8 = 0.2594%` even at `quality=fixed`, and worse under mobile adaptive `renderScale`). Tier 1 matched baseline on the exact same view (`MAE = 0.00003 / 255`, `>8 = 0.0000%`). Not merged into `dev`.
 
 ## Controlled A/B/A measurements (Intel UHD 630, WebGL2, 1248 x 615)
 
@@ -46,7 +47,7 @@ Fresh browser per leg, Baseline A (`96c70c9`) -> Candidate -> Baseline B (`96c70
 | `night` | 37.98 ms | **35.24 ms** | 38.31 ms | **+7.22% / +8.01%** | +0.86% | **-27.1%** (48.3 -> 35.2 ms) | 0.00082 | 1 | 0.0000% | 0.0000% |
 | `limb` | 39.64 ms | **31.78 ms** | 39.63 ms | **+19.82% / +19.81%** | -0.01% | **-30.7%** (45.9 -> 31.8 ms) | 0.03692 | 38 | 0.4479% | 0.0473% |
 
-Visual inspection of 2x horizon crops and amplified diff maps confirms 99.5%+ of pixels are indistinguishable (`night` max channel diff is `1`), with all `>8` differences confined to a 1-pixel band along the sunlit horizon/cloud crest where quarter-res clear air transitions across the limb.
+Visual inspection of 2x horizon crops on the four standard `1x` benchmark scenes showed small diffs (`night` max channel diff `1`), but wide-angle (`lens=0.5`) twilight limb testing (`412 x 915`, `quality=fixed`) revealed severe 2x2 stairstepping across the ~4–5 px sunrise arc (`max = 250 / 255`, `>8 = 0.2594%`, vs Tier 1 `MAE = 0.00003 / 255`, `>8 = 0.0000%`). Consequently, **only Tier 1 was merged into `dev`**; `clear-air-quarter` remains rejected and unmerged.
 
 ## Cold startup and shader compilation (Intel UHD 630, `profile-linux-startup.py`)
 
@@ -81,7 +82,8 @@ Every rejected iteration hit the same underlying hardware boundary: **Intel Gen9
 - **Inner `for (k = 0..7)` loops inside `lensReflections` (`R2-3b`)**: cut fresh compile time by `-31%` (`9,990 ms`), but pushed `CameraFinish` into SIMD8 and slowed runtime by `+1.5 to +3.6 ms` across all four scenes. Reverted the inner `apertureGhost`/`barrelGhost` loops while keeping outer `reflectionsAt` and `fieldReflections` loops (`R2-3c`: `-27.1%` fresh compile, `-37.0%` reload, near-zero runtime cost).
 - **GPU `512 x 256` `cloudBound` empty-space pyramid (`R2-4`)**: calling `earthUV()` (`atan`/`asin`) 3x and sampling `cloudBoundAtlas` inside `temporalCloud` slowed `clouds` (`+1.2 ms`), `day` (`+0.8 ms`), and `limb` (`+0.7 ms`). Reverted completely; keeping only the pure scalar `[0.8, 9.275]` km pre-loop `[firstStep, stopStep]` clamp gained `+0.7 to +1.9%` on all four scenes.
 - **Clear-air bilateral metric using camera distance (`R2-5 v1`)**: camera distance ramps 5–15 km across 2 oblique pixels on flat ocean, triggering the inline fallback on ~90% of Earth (`day -1.4%`, `night -2.4%`). Fixed by storing altitude above sea level (`altKm`) instead.
-- **Clear-air inline raymarch fallback on horizon pixels (`R2-5 v3`)**: eliminated 1-pixel limb differences (`>8 = 0.001%`), but compiling `atmosphere`/`airglow` back into `temporalComposite` forced Gen9 SIMD8 and cost `+5.1 ms` on `clouds` (`67.31 ms`) and `+1.6 to +3.3 ms` on `day`/`night`/`limb`. Replaced with zero-raymarch strict `hasStop` class separation + `4 x 4` crest search (`v5`, `65.59 ms` `clouds`, `31.78 ms` `limb`).
+- **Clear-air inline raymarch fallback on horizon pixels (`R2-5 v3`)**: eliminated 1-pixel limb differences on `1x` views (`>8 = 0.001%`), but compiling `atmosphere`/`airglow` back into `temporalComposite` forced Gen9 SIMD8 and cost `+5.1 ms` on `clouds` (`67.31 ms`) and `+1.6 to +3.3 ms` on `day`/`night`/`limb`.
+- **Quarter-resolution clear air on wide-angle twilight limbs (`R2-5 v5`, `perf/candidate-clear-air-quarter`)**: delivered strong GPU gains (`clouds +14.1%`, `limb +19.8%`, `fixed` delivery `11.89 FPS`), but at `lens=0.5` the entire twilight/sunrise atmospheric gradient fits in ~4–5 buffer pixels; sampling clear air at `W/2 x H/2` produces unacceptable 2x2 sawtooth artifacts along the diagonal limb (`max = 250 / 255`, `>8 = 0.2594%`). Rejected from `dev`; future wide-angle twilight limb views should be included in visual verification gates whenever sub-resolution atmosphere passes are evaluated.
 
 ## Verification
 
