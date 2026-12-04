@@ -1,6 +1,6 @@
 # Earthlight
 
-Use Bun 1.3.14. Run `bun run verify` and verify rendered behavior with
+Use Bun 1.4.5. Run `bun run verify` and verify rendered behavior with
 `bun run verify:scene <base-url> <output-directory>`. Use an isolated
 agent-browser session for local browser checks.
 

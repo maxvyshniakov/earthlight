@@ -14,7 +14,7 @@ Configured on 2026-10-11. Production trigger:
 | Root directory | `/` |
 | Build command | `bun run assets && bun run verify && bun run build:deploy` |
 | Deploy command | `bun run deploy` |
-| `BUN_VERSION` | `1.3.14` |
+| `BUN_VERSION` | `1.4.5` |
 | `NODE_VERSION` | `22` |
 | Preview branches | None |
 
@@ -22,8 +22,8 @@ The Cloudflare GitHub App needs selected-repository access to `earthlight`.
 The trigger uses the existing `personal-site - Workers Builds` deployment
 credential, held by Cloudflare. No local Keychain token is copied into CI.
 Bun installs the locked dependencies and runs the project scripts. Wrangler is
-pinned in `bun.lock` and runs under Node because Bun 1.3.14 can terminate its
-undici uploads prematurely.
+pinned in `bun.lock` and runs under Node because Bun 1.3.14 terminated its
+undici uploads prematurely; that has not been retested on newer Bun.
 
 The build downloads the immutable assets named by `assets-manifest.json` and
 checks their lengths and SHA-256 checksums before running the tests, Astro check

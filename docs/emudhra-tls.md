@@ -7,14 +7,14 @@ operations. This dependency-free live check uses the actual Bun runtime's
 timeouts and other certificate errors fail closed. Source:
 <https://emudhra.we-have-a-problem.com/>.
 
-Bun remains pinned to 1.3.14. The current version accepts compromised chains;
-`SSL_CERT_FILE` and `--cafile` did not remediate all 12 fixtures in the measured
-runtime. The gate therefore blocks affected network work. It detects unsafe
-trust; it does not repair Bun or establish package-manager TLS behavior. No
-fixed Bun release is assumed. Normal local verification/build commands remain
-independent of this online check.
+Bun 1.3.14 accepted the compromised chains, and `SSL_CERT_FILE` and `--cafile`
+did not remediate all 12 fixtures. Bun fixed its root store upstream
+([oven-sh/bun#46159](https://github.com/oven-sh/bun/pull/46159)); stable 1.4.4
+and later pass the gate, and the project now uses 1.4.5. The gate detects unsafe
+trust; it does not repair Bun or establish package-manager TLS behavior. Normal
+local verification/build commands remain independent of this online check.
 
-After an upstream fix is verified, run the check again in each actual execution
+After each Bun update, run the check again in each actual execution
 environment. Node, package-manager native paths, Git/SSH, downloaded actions,
 containers and Cloudflare remote builds have independent trust boundaries and
 need their own verification. Existing installed dependencies do not imply that
@@ -28,14 +28,9 @@ commands also run the gate first. Direct script invocation can bypass it.
 GitHub checkout/setup actions run before repository gates; protecting those
 requires runner-level remediation. The Bun gate does not attest Node trust.
 
-## Explicit safe Bun option
+## Updating Bun
 
-The local `safe-bun` command runs the verified official canary revision
-`0c864a07c4a76e56816e10bdd5886d0b0ea86664` with validated OS trust and the same
-binary on nested script paths. Use `safe-bun run security:tls` before network
-work and `safe-bun install --frozen-lockfile` for an explicit safe install.
-Default `bun` remains 1.3.14 and remains unsafe for network work. This is a
-temporary tested prerelease option, with cached artifacts and pinned checksums,
-not a stable-version promotion. See the personal site repository's `docs/safe-bun.md` for usage, environment checks,
-compatibility results and optional Docker image overrides. No push or deployment
-is implied.
+Vet a new Bun the way the personal site repository's `docs/bun.md` describes:
+run `security:tls` with the new binary before it touches the network, then move
+`.bun-version`, `package.json` (`engines`, `packageManager`) and the Workers
+Builds trigger's `BUN_VERSION` together.

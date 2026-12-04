@@ -173,7 +173,7 @@ detail, including what is approximate.
 
 ### Run it locally
 
-Requires [Bun](https://bun.sh) 1.3.14.
+Requires [Bun](https://bun.sh) 1.4.5.
 
 ```sh
 bun install --frozen-lockfile
