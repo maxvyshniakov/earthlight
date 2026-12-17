@@ -29,6 +29,7 @@ import { sceneProfile } from './scene-profile';
 import {cloudMode as readCloudMode} from './scene-effects';
 import {isWebGL2,sceneContext} from './webgl-context';
 import {modisStudyURL} from './modis-study-view';
+import {withoutCloudStudy} from './cloud-study';
 import {cloudPropertiesDate,cloudPropertiesDay,cloudPropertiesPath,cloudPropertiesURL,type CloudPropertiesView} from './cloud-properties';
 import {assetURL} from './asset-location';
 
@@ -37,6 +38,10 @@ export class EarthlightExplorer extends HTMLElement {
 
   connectedCallback() {
     if (this.cleanup) return;
+    if(import.meta.env.PUBLIC_EARTHLIGHT_CLOUD_STUDY==='off'){
+      const plain=withoutCloudStudy(location.href);
+      if(plain)history.replaceState(history.state,'',plain);
+    }
     const entry=new URL(location.href),studyView=entry.searchParams.get('studyView');
     if(this.dataset.composition==='explorer'&&['day','low','oblique'].includes(studyView??'')){
       const preset=modisStudyURL(location.href,studyView as 'day'|'low'|'oblique',entry.searchParams.get('cloudStudy')==='photo'?'photo':'modis');

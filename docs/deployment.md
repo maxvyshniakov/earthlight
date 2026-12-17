@@ -28,7 +28,11 @@ undici uploads prematurely; that has not been retested on newer Bun.
 The build downloads the immutable assets named by `assets-manifest.json` and
 checks their lengths and SHA-256 checksums before running the tests, Astro check
 and build. Deployment uses the published asset origin and excludes the local
-asset copy. A failed build leaves the previous deployment active.
+asset copy. `build:deploy` also turns the cloud studies off
+(`PUBLIC_EARTHLIGHT_CLOUD_STUDY=off`): the public explorer drops `cloudStudy`,
+`cloudStudyView` and `studyView` from its address before the scene starts. Use
+`bun run dev` or `bun run build` for them. A failed build leaves the previous
+deployment active.
 
 `workers_dev` and `preview_urls` remain disabled. The custom domain keeps its
 existing Cloudflare Access policy. This pipeline does not publish new asset

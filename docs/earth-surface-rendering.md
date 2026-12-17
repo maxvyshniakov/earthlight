@@ -76,7 +76,7 @@ own Blue Marble composite of these plates over dark ocean; Balanced is two to
 three times more transparent for thin cloud. The 43,200-pixel plates add
 almost no structure beyond the 16K tiles. See
 [cloud calibration](lab/cloud-calibration-2026-10-17.md).
-`cloudStudy=global` (lab) replaces the plates with measured cloud properties
+`cloudStudy=global` (lab, off in the public explorer) replaces the plates with measured cloud properties
 for the UTC day of the scene's epoch when that day is built, otherwise for
 22 September 2026, the only day built so far: NOAA-20 VIIRS optical thickness and top height, MODIS
 phase. Opacity is the plane-parallel albedo of the optical thickness, by phase;
