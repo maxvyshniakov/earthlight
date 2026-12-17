@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { open, mkdir, readFile, lstat, realpath } from 'node:fs/promises';
 import { resolve, dirname, join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ciAssets } from './asset-sets.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -162,31 +163,72 @@ export function isDownloadedAsset(name) {
   return !/\.(?:md|txt)$/i.test(name);
 }
 
-export async function fetchAssets() {
-  const manifest=JSON.parse(await readFile(join(root,'assets-manifest.json'),'utf8'));
-  if(manifest.schema!==1||! /^[a-f0-9]{16}$/.test(manifest.version)||!Array.isArray(manifest.files))throw Error('Invalid asset manifest');
-  const destination=join(root,'public/media/earthlight');
-  const files=manifest.files.map(file=>{
-    if(safeArchivePath(file.path)!==file.path||! /^[a-f0-9]{64}$/.test(file.sha256)||!Number.isSafeInteger(file.bytes)||file.bytes<0)throw Error('Invalid asset entry');
-    return file;
-  });
-  let index=0,downloaded=0;
-  await Promise.all(Array.from({length:8},async()=>{
-    while(index<files.length){
-      const file=files[index++],path=join(destination,file.path);
-      await ensureSafeDestination(destination,file.path,false);
-      if(await sha256File(path).catch(()=>null)===file.sha256)continue;
-      const response=await fetch(`https://media.maxvyshniakov.com/earthlight/${manifest.version}/${file.path}`,{signal:AbortSignal.timeout(30000)});
-      if(!response.ok)throw Error(`Asset unavailable (${response.status}): ${file.path}`);
+class AssetError extends Error {}
+const pause=attempt=>new Promise(resolve=>setTimeout(resolve,1000*2**attempt));
+
+/** One published file, checked against the manifest. A stalled or broken
+ * transfer is retried; a file the host does not have is not. */
+export async function downloadAsset(version,file,{attempts=3,timeout=30000,request=fetch,wait=pause}={}) {
+  for(let attempt=0;;attempt++){
+    try{
+      const response=await request(`https://media.maxvyshniakov.com/earthlight/${version}/${file.path}`,{signal:AbortSignal.timeout(timeout)});
+      if(!response.ok)throw new (response.status<500&&response.status!==429?AssetError:Error)(`Asset unavailable (${response.status}): ${file.path}`);
       const bytes=new Uint8Array(await response.arrayBuffer());
       if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw Error(`Checksum mismatch: ${file.path}`);
-      const handle=await open(path,'w');try{await handle.writeFile(bytes);}finally{await handle.close();}
-      downloaded++;
+      return bytes;
+    }catch(error){
+      if(error instanceof AssetError)throw error;
+      if(attempt+1>=attempts)throw Error(`${file.path} failed ${attempts} times: ${error.message}`);
+      await wait(attempt);
+    }
+  }
+}
+
+export async function readManifest() {
+  const manifest=JSON.parse(await readFile(join(root,'assets-manifest.json'),'utf8'));
+  if(manifest.schema!==1||! /^[a-f0-9]{16}$/.test(manifest.version)||!Array.isArray(manifest.files))throw Error('Invalid asset manifest');
+  for(const file of manifest.files)
+    if(safeArchivePath(file.path)!==file.path||! /^[a-f0-9]{64}$/.test(file.sha256)||!Number.isSafeInteger(file.bytes)||file.bytes<0)throw Error('Invalid asset entry');
+  return manifest;
+}
+
+// Eight transfers at a time; the first failure stops the others from starting more.
+async function eachAsset(files,work) {
+  let index=0;
+  await Promise.all(Array.from({length:8},async()=>{
+    while(index<files.length){
+      const file=files[index++];
+      try{await work(file);}catch(error){index=files.length;throw error;}
     }
   }));
-  console.log(`Verified ${files.length} assets for ${manifest.version}; downloaded ${downloaded}.`);
+}
+
+/** Downloads missing or changed files: all of them for development, or only
+ * what the tests and the package read (`--ci`, scripts/asset-sets.mjs). */
+export async function fetchAssets({ci=false}={}) {
+  const manifest=await readManifest(),files=(ci?ciAssets(manifest):manifest.files).filter(file=>isDownloadedAsset(file.path));
+  const destination=join(root,'public/media/earthlight');
+  let downloaded=0;
+  await eachAsset(files,async file=>{
+    const path=join(destination,file.path);
+    await ensureSafeDestination(destination,file.path,false);
+    if(await sha256File(path).catch(()=>null)===file.sha256)return;
+    const bytes=await downloadAsset(manifest.version,file);
+    const handle=await open(path,'w');try{await handle.writeFile(bytes);}finally{await handle.close();}
+    downloaded++;
+  });
+  console.log(`Verified ${files.length} of ${manifest.files.length} assets for ${manifest.version}; downloaded ${downloaded}.`);
+}
+
+/** Reads the whole published release back from the media host. Releases are
+ * immutable, so once after publishing is enough. */
+export async function checkPublishedAssets() {
+  const manifest=await readManifest();
+  await eachAsset(manifest.files,file=>downloadAsset(manifest.version,file));
+  console.log(`All ${manifest.files.length} assets of ${manifest.version} are published and match the manifest.`);
 }
 
 if (process.argv[1] && await realpath(resolve(process.argv[1])).catch(() => null) === fileURLToPath(import.meta.url)) {
-  fetchAssets().catch(error => { console.error(error.message); process.exitCode = 1; });
+  const run=process.argv.includes('--published')?checkPublishedAssets():fetchAssets({ci:process.argv.includes('--ci')});
+  run.catch(error => { console.error(error.message); process.exitCode = 1; });
 }

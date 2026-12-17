@@ -182,7 +182,8 @@ bun run dev         # http://localhost:4321/
 ```
 
 `bun run verify` runs the unit tests, type checks and a production build. Unit
-tests need the downloaded scene data. `bun run verify:scene <url> <output-dir>`
+tests need the downloaded scene data; `bun run assets:ci` fetches only what they
+read. `bun run verify:scene <url> <output-dir>`
 drives the rendered scene in an isolated agent-browser session.
 
 ### Embed the background

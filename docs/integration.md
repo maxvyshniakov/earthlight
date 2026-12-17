@@ -22,7 +22,7 @@ The personal site pulls Earthlight `main`; Earthlight pushes nothing to it.
 Its `Update Earthlight on dev` workflow runs on a schedule and on manual
 dispatch on GitHub-hosted runners. When `main` differs from the revision pinned
 on `personal-site/dev`, it reads this public repository anonymously, downloads
-and checks the pinned assets, runs `bun run verify`, updates the package,
+and checks the assets the tests and package need, runs `bun run verify`, updates the package,
 verifies the site and pushes a scoped commit to its `dev` with its own job token.
 Cloudflare Builds deploys the resulting dev commit. Public-site `main` is not an
 automatic target.
@@ -54,9 +54,19 @@ The background package contains a 2.6 MB fallback set for offline development;
 
 `bun run assets:prepare` hashes all prepared scene data, writes
 `assets-manifest.json`, and generates the background package files. The
-manifest version is a hash of the paths, lengths and SHA-256 checksums.
-`bun run assets` downloads missing or changed files from the pinned static
-release and checks every checksum.
+manifest version is a hash of the paths, lengths and SHA-256 checksums. Run it
+only for a new release.
+
+| Command | Files | Use |
+| --- | --- | --- |
+| `bun run assets` | The whole release | Development |
+| `bun run assets:ci` | What the tests and the package read | CI, a quick `verify` |
+| `bun run assets:background` | None; builds `assets/background` from the committed manifest | Packaging |
+| `bun run assets:published` | Reads the whole release back, writes nothing | Once after publishing |
+
+Downloads are checked against the manifest and retried twice. A test that reads
+another scene file must name it in `scripts/asset-sets.mjs`, or it passes here
+and fails in CI.
 
 R2 bucket `media` is private, with neither custom domains nor an `r2.dev` URL.
 It contains one archive and manifest per release under
@@ -101,8 +111,8 @@ remain available to older packages without doubling a Worker's file count.
 Do not remove an asset Worker while a consumer references its version.
 Before creating more releases, inspect the account's remaining Worker allowance.
 
-Check the published manifest and representative texture/binary files, CORS,
-cache headers, and absence of public R2 access before deploying consumers.
+Run `bun run assets:published` to compare every published file with the
+manifest; CI does not. Check CORS, cache headers, and absence of public R2 access before deploying consumers.
 
 ## Deploy the explorer
 

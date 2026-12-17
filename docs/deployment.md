@@ -12,7 +12,7 @@ Configured on 2026-10-11. Production trigger:
 | --- | --- |
 | Production branch | `main` |
 | Root directory | `/` |
-| Build command | `bun run assets && bun run verify && bun run build:deploy` |
+| Build command | `bun run assets:ci && bun run verify && bun run build:deploy` |
 | Deploy command | `bun run deploy` |
 | `BUN_VERSION` | `1.4.5` |
 | `NODE_VERSION` | `22` |
@@ -25,9 +25,9 @@ Bun installs the locked dependencies and runs the project scripts. Wrangler is
 pinned in `bun.lock` and runs under Node because Bun 1.3.14 terminated its
 undici uploads prematurely; that has not been retested on newer Bun.
 
-The build downloads the immutable assets named by `assets-manifest.json` and
-checks their lengths and SHA-256 checksums before running the tests, Astro check
-and build. Deployment uses the published asset origin and excludes the local
+The build downloads the few immutable assets its tests and package need
+(`scripts/asset-sets.mjs`) and checks their lengths and SHA-256 checksums against
+`assets-manifest.json` before running the tests, Astro check and build. Deployment uses the published asset origin and excludes the local
 asset copy. `build:deploy` also turns the cloud studies off
 (`PUBLIC_EARTHLIGHT_CLOUD_STUDY=off`): the public explorer drops `cloudStudy`,
 `cloudStudyView` and `studyView` from its address before the scene starts. Use

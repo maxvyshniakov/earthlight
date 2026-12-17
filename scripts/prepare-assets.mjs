@@ -1,8 +1,9 @@
-import {readdir,readFile,writeFile,mkdir,cp,rm} from 'node:fs/promises';
+import {readdir,readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {dirname,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkMediaLimits} from './media-limits.mjs';
+import {prepareBackground} from './prepare-background.mjs';
 import {decodeIndex,packOf,slotTile,DAY_SLOTS} from '../src/scripts/day-pyramid-pack.ts';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const source=join(root,'public/media/earthlight');
@@ -55,10 +56,5 @@ if(packs.length){
 checkMediaLimits(files);
 const version=createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0,16);
 await writeFile(join(root,'assets-manifest.json'),JSON.stringify({schema:1,version,files,background},null,2)+'\n');
-const destination=join(root,'assets/background');
-await rm(destination,{recursive:true,force:true});await mkdir(destination,{recursive:true});
-for(const path of [...background,...files.filter(file=>/\.(md|txt)$/.test(file.path)).map(file=>file.path)]){
- if(!files.some(file=>file.path===path))continue;
- await mkdir(dirname(join(destination,path)),{recursive:true});await cp(join(source,path),join(destination,path));
-}
-console.log(`Assets ${version}: ${files.length} files, ${(total/2**30).toFixed(2)} GiB (day pyramid ${packs.length} packs); background ${background.reduce((sum,path)=>sum+files.find(file=>file.path===path).bytes,0)} bytes.`);
+const backgroundBytes=await prepareBackground(root);
+console.log(`Assets ${version}: ${files.length} files, ${(total/2**30).toFixed(2)} GiB (day pyramid ${packs.length} packs); background ${backgroundBytes} bytes.`);
