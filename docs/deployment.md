@@ -14,7 +14,7 @@ Configured on 2026-10-11. Production trigger:
 | Root directory | `/` |
 | Build command | `bun run assets:ci && bun run verify && bun run build:deploy` |
 | Deploy command | `bun run deploy` |
-| `BUN_VERSION` | `1.4.5` |
+| `BUN_VERSION` | `1.5.0` |
 | `NODE_VERSION` | `22` |
 | Preview branches | None |
 

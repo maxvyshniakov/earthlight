@@ -10,7 +10,7 @@ timeouts and other certificate errors fail closed. Source:
 Bun 1.3.14 accepted the compromised chains, and `SSL_CERT_FILE` and `--cafile`
 did not remediate all 12 fixtures. Bun fixed its root store upstream
 ([oven-sh/bun#46159](https://github.com/oven-sh/bun/pull/46159)); stable 1.4.4
-and later pass the gate, and the project now uses 1.4.5. The gate detects unsafe
+and later pass the gate, and the project now uses 1.5.0. The gate detects unsafe
 trust; it does not repair Bun or establish package-manager TLS behavior. Normal
 local verification/build commands remain independent of this online check.
 
